@@ -252,36 +252,73 @@ SCAN_GATED = (
     "Payload_Type/erebus/erebus_eventing/workflows/scan_gated_wrap.yaml"
 )
 
-# Daedalus workflows mint the union of both containers' needs:
-# v1 scopes + file.write + eventing.write (7 scopes).
-DAEDALUS_SCOPES = {
+# The daedalus workflows are two-step chains (the scan_gated_wrap pattern):
+# step 1 invokes Daedalus's own build_and_scan function as a workflow step,
+# step 2 is the Erebus wrap behind it. A workflow-step invocation needs no
+# eventing.write scope (that scope was only for the invoke mutation).
+DAEDALUS_BUILD_SCOPES = {
     "payload.read",
-    "payload.write",
     "file.read",
     "file.write",
     "tag.read",
     "tag.write",
-    "eventing.write",
+}
+DAEDALUS_WRAP_SCOPES = {
+    "payload.read",
+    "payload.write",
+    "file.read",
+    "tag.read",
+    "tag.write",
 }
 
-# Daedalus build_and_scan configuration inputs surfaced as workflow env keys.
+# Step 1 (Daedalus build_and_scan) env keys, mirroring Daedalus's own
+# auto_build workflow, plus the step 2 (Erebus wrap) gate keys.
 DAEDALUS_ENV_KEYS = [
-    "DAEDALUS_CONTAINER",
     "PROVIDER",
     "JOB",
+    "JENKINS_URL",
+    "JENKINS_USER",
+    "JENKINS_TOKEN",
     "LANGUAGE",
-    "LITTERBOX_URL",
-    "SCAN_TYPE",
-    "EDR_PROFILE",
+    "OUTPUT_FORMAT",
     "OBFUSCATION",
+    "CALYPSO_MODE",
     "PACKER_PRESET",
     "PACKER_FLAGS",
     "SIGNING_PROFILE",
     "PE_SANITISE",
     "TARGET_ARCH",
-    "ARTIFACT_NAME",
-    "DAEDALUS_TIMEOUT",
+    "LITTERBOX_SCAN",
+    "LITTERBOX_URL",
+    "SCAN_TYPE",
+    "OPERATOR_ID",
+    "CAMPAIGN_TAG",
+    "TIMEOUT",
+    "WRAP_TIMEOUT",
     "SCAN_THRESHOLD",
+    "DAEDALUS_REUSE_WAIT",
+    "DAEDALUS_ON_MISSING",
+]
+# Step 1 input names, mirroring Daedalus's own build_and_scan step block.
+DAEDALUS_BUILD_INPUTS = [
+    "provider",
+    "job",
+    "jenkins_token",
+    "timeout",
+    "language",
+    "output_format",
+    "obfuscation",
+    "calypso_mode",
+    "packer_preset",
+    "packer_flags",
+    "signing_profile",
+    "pe_sanitise",
+    "target_arch",
+    "litterbox_scan",
+    "litterbox_url",
+    "scan_type",
+    "operator_id",
+    "campaign_tag",
 ]
 
 
@@ -328,6 +365,9 @@ def test_every_workflow_token_is_object_form(paths):
 
 
 def test_daedalus_workflows_reference_daedalus_ia_pipeline(paths):
+    """The daedalus workflows are two-step chains (scan_gated_wrap pattern):
+    step 1 is Daedalus's own build_and_scan, step 2 is the Erebus wrap
+    behind it via depends_on. No eventing.write anywhere."""
     cases = [
         ("daedalus_loader_wrap.yaml", DAEDALUS_AUTO, "payload_build_finish"),
         ("daedalus_manual_wrap.yaml", DAEDALUS_MANUAL, "manual"),
@@ -341,26 +381,60 @@ def test_daedalus_workflows_reference_daedalus_ia_pipeline(paths):
             f"{fname}: run_as must be 'bot', got {data.get('run_as')!r}"
         )
         steps = _steps(data, fname)
-        assert len(steps) == 1, (
-            f"{fname}: the daedalus pipeline must be a single step, got "
-            f"{len(steps)}"
+        assert len(steps) == 2, (
+            f"{fname}: the daedalus chain must be two steps "
+            "(build_and_scan then the Erebus wrap), got {len(steps)}"
         )
-        step = steps[0]
-        ad = step.get("action_data") or {}
-        assert ad.get("container_name") == "erebus_eventing", (
-            f"{fname}: step action_data.container_name must be "
-            f"'erebus_eventing', got {ad.get('container_name')!r}"
+        build, wrap = steps
+        bad = build.get("action_data") or {}
+        assert build.get("name") == "build_and_scan", (
+            f"{fname}: step 1 name must be 'build_and_scan', got "
+            f"{build.get('name')!r}"
         )
-        assert ad.get("function_name") == "daedalus_ia_pipeline", (
-            f"{fname}: step action_data.function_name must be "
-            f"'daedalus_ia_pipeline', got {ad.get('function_name')!r}"
+        assert bad.get("container_name") == "daedalus", (
+            f"{fname}: step 1 container must be 'daedalus', got "
+            f"{bad.get('container_name')!r}"
         )
-        scopes = _assert_token(fname, step)
-        assert scopes == DAEDALUS_SCOPES, (
-            f"{fname}: the daedalus step token must carry the 7-scope union "
-            f"{sorted(DAEDALUS_SCOPES)} (incl. eventing.write), got "
-            f"{sorted(scopes)}"
+        assert bad.get("function_name") == "build_and_scan", (
+            f"{fname}: step 1 function must be 'build_and_scan', got "
+            f"{bad.get('function_name')!r}"
         )
+        build_scopes = _assert_token(fname, build)
+        assert build_scopes == DAEDALUS_BUILD_SCOPES, (
+            f"{fname}: the build step token must carry "
+            f"{sorted(DAEDALUS_BUILD_SCOPES)}, got {sorted(build_scopes)}"
+        )
+        wad = wrap.get("action_data") or {}
+        assert wrap.get("name") == "wrap_payload_ia", (
+            f"{fname}: step 2 name must be 'wrap_payload_ia', got "
+            f"{wrap.get('name')!r}"
+        )
+        assert wrap.get("depends_on") == ["build_and_scan"], (
+            f"{fname}: step 2 must depend on the build_and_scan step, got "
+            f"{wrap.get('depends_on')!r}"
+        )
+        assert wad.get("container_name") == "erebus_eventing", (
+            f"{fname}: step 2 container must be 'erebus_eventing', got "
+            f"{wad.get('container_name')!r}"
+        )
+        assert wad.get("function_name") == "daedalus_ia_pipeline", (
+            f"{fname}: step 2 function must be 'daedalus_ia_pipeline', got "
+            f"{wad.get('function_name')!r}"
+        )
+        wrap_scopes = _assert_token(fname, wrap)
+        assert wrap_scopes == DAEDALUS_WRAP_SCOPES, (
+            f"{fname}: the wrap step token must carry "
+            f"{sorted(DAEDALUS_WRAP_SCOPES)} (no eventing.write: the build "
+            f"is a workflow step, not an invoke mutation), got "
+            f"{sorted(wrap_scopes)}"
+        )
+        for step in steps:
+            scopes = (step.get("inputs") or {}).get("mythic_api_token")
+            if isinstance(scopes, dict):
+                assert "eventing.write" not in scopes.get("scopes", []), (
+                    f"{fname}: no daedalus-chain step may request "
+                    "eventing.write"
+                )
 
 
 def test_daedalus_workflows_env_and_input_wiring(paths):
@@ -371,7 +445,7 @@ def test_daedalus_workflows_env_and_input_wiring(paths):
     for name, fname, uuid_ref in cases:
         data = _load(_wf(paths, name))
         env = data.get("environment") or {}
-        for key in ["FORMATS", "OVERRIDES", "TAG_ARTIFACTS", "TIMEOUT", *DAEDALUS_ENV_KEYS]:
+        for key in ["FORMATS", "OVERRIDES", "TAG_ARTIFACTS", *DAEDALUS_ENV_KEYS]:
             assert key in env, (
                 f"{fname}: environment block missing the daedalus key {key!r}"
             )
@@ -380,22 +454,35 @@ def test_daedalus_workflows_env_and_input_wiring(paths):
                 f"{fname}: manual trigger needs the operator-set PAYLOAD_UUID "
                 "env key"
             )
-        step = _steps(data, fname)[0]
-        inputs = step.get("inputs") or {}
-        assert inputs.get("payload_uuid") == uuid_ref, (
-            f"{fname}: step payload_uuid must be {uuid_ref!r}, got "
-            f"{inputs.get('payload_uuid')!r}"
+        build, wrap = _steps(data, fname)
+        build_inputs = build.get("inputs") or {}
+        assert build_inputs.get("payload_uuid") == uuid_ref, (
+            f"{fname}: build step payload_uuid must be {uuid_ref!r}, got "
+            f"{build_inputs.get('payload_uuid')!r}"
         )
-        for key in ("formats", "overrides", "tag_artifacts", "timeout"):
-            assert inputs.get(key) == f"env.{key.upper()}", (
-                f"{fname}: input {key!r} must fall back to "
-                f"env.{key.upper()}, got {inputs.get(key)!r}"
+        for key in DAEDALUS_BUILD_INPUTS:
+            env_key = "TIMEOUT" if key == "timeout" else key.upper()
+            assert build_inputs.get(key) == f"env.{env_key}", (
+                f"{fname}: build step input {key!r} must fall back to "
+                f"env.{env_key}, got {build_inputs.get(key)!r}"
             )
-        for env_key in DAEDALUS_ENV_KEYS:
-            assert inputs.get(env_key.lower()) == f"env.{env_key}", (
-                f"{fname}: daedalus config input {env_key.lower()!r} must "
-                f"fall back to env.{env_key}, got "
-                f"{inputs.get(env_key.lower())!r}"
+        wrap_inputs = wrap.get("inputs") or {}
+        assert wrap_inputs.get("payload_uuid") == uuid_ref, (
+            f"{fname}: wrap step payload_uuid must be {uuid_ref!r}, got "
+            f"{wrap_inputs.get('payload_uuid')!r}"
+        )
+        for key, env_key in (
+            ("formats", "FORMATS"),
+            ("overrides", "OVERRIDES"),
+            ("tag_artifacts", "TAG_ARTIFACTS"),
+            ("timeout", "WRAP_TIMEOUT"),
+            ("reuse_wait", "DAEDALUS_REUSE_WAIT"),
+            ("on_missing", "DAEDALUS_ON_MISSING"),
+            ("scan_threshold", "SCAN_THRESHOLD"),
+        ):
+            assert wrap_inputs.get(key) == f"env.{env_key}", (
+                f"{fname}: wrap step input {key!r} must fall back to "
+                f"env.{env_key}, got {wrap_inputs.get(key)!r}"
             )
 
 

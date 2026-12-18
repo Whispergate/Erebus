@@ -17,10 +17,11 @@ suite (static text assertions first, then a stub-import behavioral layer):
    _query_latest_tag with source='daedalus') and the guarantee that no new
    GraphQL documents were added (the module-level document set is pinned).
 
-3. Workflow YAML layer: daedalus_loader_wrap pins DAEDALUS_REUSE_WAIT='900' /
-   DAEDALUS_ON_MISSING='skip', daedalus_manual_wrap pins '30' / 'build',
-   both steps wire reuse_wait/on_missing to their env keys, and the other
-   five workflows carry no consume-first references.
+3. Workflow YAML layer: both daedalus workflows are two-step chains
+   (Daedalus build_and_scan then the Erebus wrap via depends_on); the wrap
+   step pins DAEDALUS_REUSE_WAIT='0' / DAEDALUS_ON_MISSING='skip' wired to
+   its env keys, and the other five workflows carry no consume-first
+   references.
 
 4. Behavioral layer: eventing.py loaded with stubbed mythic_container and a
    stubbed erebus_eventing.mythic_client module whose functions are
@@ -495,27 +496,40 @@ def _load_workflow(paths, name):
     return yaml.safe_load(path.read_bytes().decode("utf-8"))
 
 
+def _wrap_step(data, fname):
+    """Both daedalus workflows are two-step chains; the wrap is step 2."""
+    steps = data.get("steps") or []
+    assert len(steps) == 2, (
+        f"{fname}: expected the two-step build_and_scan + wrap chain, got "
+        f"{len(steps)} step(s)"
+    )
+    wrap = steps[1]
+    assert wrap.get("name") == "wrap_payload_ia", (
+        f"{fname}: step 2 must be the wrap step, got {wrap.get('name')!r}"
+    )
+    return wrap
+
+
 def test_daedalus_auto_wrap_consume_first_env(paths):
     data = _load_workflow(paths, "daedalus_loader_wrap.yaml")
     env = data.get("environment") or {}
-    assert str(env.get("DAEDALUS_REUSE_WAIT", "")) == "900", (
-        f"{DAEDALUS_AUTO}: env.DAEDALUS_REUSE_WAIT must be '900' (the auto "
-        f"workflow waits for Daedalus' own auto_build artifact), got "
+    assert str(env.get("DAEDALUS_REUSE_WAIT", "")) == "0", (
+        f"{DAEDALUS_AUTO}: env.DAEDALUS_REUSE_WAIT must be '0' (the build "
+        f"step already ran; a single immediate tag check), got "
         f"{env.get('DAEDALUS_REUSE_WAIT')!r}"
     )
     assert str(env.get("DAEDALUS_ON_MISSING", "")) == "skip", (
-        f"{DAEDALUS_AUTO}: env.DAEDALUS_ON_MISSING must be 'skip' (a clean "
-        f"gated no-op, never a duplicate CI build), got "
+        f"{DAEDALUS_AUTO}: env.DAEDALUS_ON_MISSING must be 'skip' (a failed "
+        f"build step gates the wrap off, no rebuild), got "
         f"{env.get('DAEDALUS_ON_MISSING')!r}"
     )
-    step = (data.get("steps") or [])[0]
-    inputs = step.get("inputs") or {}
+    inputs = _wrap_step(data, DAEDALUS_AUTO).get("inputs") or {}
     assert inputs.get("reuse_wait") == "env.DAEDALUS_REUSE_WAIT", (
-        f"{DAEDALUS_AUTO}: step input reuse_wait must fall back to "
+        f"{DAEDALUS_AUTO}: wrap step input reuse_wait must fall back to "
         f"env.DAEDALUS_REUSE_WAIT, got {inputs.get('reuse_wait')!r}"
     )
     assert inputs.get("on_missing") == "env.DAEDALUS_ON_MISSING", (
-        f"{DAEDALUS_AUTO}: step input on_missing must fall back to "
+        f"{DAEDALUS_AUTO}: wrap step input on_missing must fall back to "
         f"env.DAEDALUS_ON_MISSING, got {inputs.get('on_missing')!r}"
     )
 
@@ -523,24 +537,23 @@ def test_daedalus_auto_wrap_consume_first_env(paths):
 def test_daedalus_manual_wrap_consume_first_env(paths):
     data = _load_workflow(paths, "daedalus_manual_wrap.yaml")
     env = data.get("environment") or {}
-    assert str(env.get("DAEDALUS_REUSE_WAIT", "")) == "30", (
-        f"{DAEDALUS_MANUAL}: env.DAEDALUS_REUSE_WAIT must be '30' (a short "
-        f"manual consume-first window), got "
+    assert str(env.get("DAEDALUS_REUSE_WAIT", "")) == "0", (
+        f"{DAEDALUS_MANUAL}: env.DAEDALUS_REUSE_WAIT must be '0' (the build "
+        f"step already ran; a single immediate tag check), got "
         f"{env.get('DAEDALUS_REUSE_WAIT')!r}"
     )
-    assert str(env.get("DAEDALUS_ON_MISSING", "")) == "build", (
-        f"{DAEDALUS_MANUAL}: env.DAEDALUS_ON_MISSING must be 'build' (the "
-        f"manual workflow builds the loader on demand), got "
-        f"{env.get('DAEDALUS_ON_MISSING')!r}"
+    assert str(env.get("DAEDALUS_ON_MISSING", "")) == "skip", (
+        f"{DAEDALUS_MANUAL}: env.DAEDALUS_ON_MISSING must be 'skip' (a "
+        f"failed build step gates the wrap off; the build is step 1, never "
+        f"retried by the wrap), got {env.get('DAEDALUS_ON_MISSING')!r}"
     )
-    step = (data.get("steps") or [])[0]
-    inputs = step.get("inputs") or {}
+    inputs = _wrap_step(data, DAEDALUS_MANUAL).get("inputs") or {}
     assert inputs.get("reuse_wait") == "env.DAEDALUS_REUSE_WAIT", (
-        f"{DAEDALUS_MANUAL}: step input reuse_wait must fall back to "
+        f"{DAEDALUS_MANUAL}: wrap step input reuse_wait must fall back to "
         f"env.DAEDALUS_REUSE_WAIT, got {inputs.get('reuse_wait')!r}"
     )
     assert inputs.get("on_missing") == "env.DAEDALUS_ON_MISSING", (
-        f"{DAEDALUS_MANUAL}: step input on_missing must fall back to "
+        f"{DAEDALUS_MANUAL}: wrap step input on_missing must fall back to "
         f"env.DAEDALUS_ON_MISSING, got {inputs.get('on_missing')!r}"
     )
 
@@ -1028,8 +1041,9 @@ def test_docs_describe_the_consume_first_gate(paths):
         assert "DAEDALUS_ON_MISSING" in text, (
             f"{rel}: the page must document the DAEDALUS_ON_MISSING env key"
         )
-        assert "consume-first" in text, (
-            f"{rel}: the page must describe the consume-first (v2) gate"
+        assert "build_and_scan" in text and "depends_on" in text, (
+            f"{rel}: the page must describe the two-step gated chain "
+            "(Daedalus build_and_scan step, then the wrap behind depends_on)"
         )
 
 

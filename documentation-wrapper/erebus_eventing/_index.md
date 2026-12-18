@@ -100,36 +100,30 @@ In the wrapper UI the effect is simple: leave `Loader Source` at `Erebus Loader`
 
 ### Daedalus workflows
 
-Both call `daedalus_ia_pipeline` (v2, consume-first) on the `erebus_eventing` container: the pipeline consumes the Daedalus loader artifact tagged on the source payload when one exists, otherwise falls back to building and LitterBox-scanning a loader, then Erebus wraps that loader into the configured initial-access formats with `Loader Source = Provided Loader` and the scanned loader file.
+Both are two-step chains built on the scan-gated pattern: step 1 invokes Daedalus's own `build_and_scan` custom function on the `daedalus` container (build, upload to Mythic, LitterBox scan), and step 2 runs `daedalus_ia_pipeline` on the `erebus_eventing` container behind `depends_on`, consuming the loader artifact step 1 tagged and wrapping it into the configured initial-access formats with `Loader Source = Provided Loader`. A failed build gates the wrap off; the wrap step never rebuilds.
 
-- **Erebus Daedalus Loader Auto Wrap** (`daedalus_loader_wrap.yaml`, trigger `payload_build_finish`): waits for the loader artifact Daedalus's own `auto_build` workflow tags onto the fresh payload (`DAEDALUS_REUSE_WAIT`), then wraps it; no duplicate CI build, and a clean gated skip when no Daedalus build exists (`DAEDALUS_ON_MISSING: skip`).
-- **Erebus Daedalus Loader Manual Wrap** (`daedalus_manual_wrap.yaml`, trigger `manual`): consumes an existing Daedalus build for a payload you pick when present, otherwise builds one on demand (`DAEDALUS_ON_MISSING: build`). Set `PAYLOAD_UUID` in the run dialog.
+- **Erebus Daedalus Loader Auto Wrap** (`daedalus_loader_wrap.yaml`, trigger `payload_build_finish`): step 1 `build_and_scan` (Daedalus) then step 2 the Erebus wrap. Disable Daedalus's own `Auto Build` workflow while this is enabled, or every payload build triggers two CI loader builds.
+- **Erebus Daedalus Manual Wrap** (`daedalus_manual_wrap.yaml`, trigger `manual`): the same two-step chain on demand. Set `PAYLOAD_UUID` in the run dialog.
 
-Everything Daedalus-related is configured in the workflow `environment:` block; each key maps to one `daedalus_ia_pipeline` input:
+Everything is configured in the workflow `environment:` block, split across the two steps. Step 1 keys mirror Daedalus's own `auto_build` workflow (`PROVIDER`, `JOB`, `JENKINS_URL`, `JENKINS_USER`, `JENKINS_TOKEN`, `LANGUAGE`, `OUTPUT_FORMAT`, `OBFUSCATION`, `CALYPSO_MODE`, `PACKER_PRESET`, `PACKER_FLAGS`, `SIGNING_PROFILE`, `PE_SANITISE`, `TARGET_ARCH`, `LITTERBOX_SCAN`, `LITTERBOX_URL`, `SCAN_TYPE`, `OPERATOR_ID`, `CAMPAIGN_TAG`, and `TIMEOUT` for the build poll). Step 2 keys:
 
 | env key | function input | meaning |
 |---|---|---|
-| `FORMATS` / `OVERRIDES` / `TAG_ARTIFACTS` / `TIMEOUT` | `formats` / `overrides` / `tag_artifacts` / `timeout` | same as v1: the wrap formats applied to the built loader |
-| `DAEDALUS_CONTAINER` | `daedalus_container` | Daedalus container name (default `daedalus`) |
-| `PROVIDER` / `JOB` / `LANGUAGE` | `provider` / `job` / `language` | Daedalus build source (default `jenkins` / none / `c-mingw`) |
-| `LITTERBOX_URL` | `litterbox_url` | LitterBox instance for the scan |
-| `SCAN_TYPE` / `EDR_PROFILE` | `scan_type` / `edr_profile` | what to scan against (default `all`) |
-| `OBFUSCATION` / `PACKER_PRESET` / `PACKER_FLAGS` | `obfuscation` / `packer_preset` / `packer_flags` | Daedalus loader obfuscation (default `calypso`) |
-| `SIGNING_PROFILE` / `PE_SANITISE` / `TARGET_ARCH` | `signing_profile` / `pe_sanitise` / `target_arch` | signing and PE hygiene (default `none` / `true` / `amd64`) |
-| `ARTIFACT_NAME` / `DAEDALUS_TIMEOUT` | `artifact_name` / `daedalus_timeout` | output name and per-build poll seconds (default 600) |
+| `FORMATS` / `OVERRIDES` / `TAG_ARTIFACTS` | `formats` / `overrides` / `tag_artifacts` | the wrap formats applied to the built loader |
+| `WRAP_TIMEOUT` | `timeout` | per-build poll seconds for the wrap step (default `900`) |
 | `SCAN_THRESHOLD` | `scan_threshold` | risk gate, see below (default `none` = off) |
-| `DAEDALUS_REUSE_WAIT` | `reuse_wait` | consume-first poll: seconds to wait for the source payload's newest daedalus tag to carry `data.artifact_file_id` before invoking anything; `0` = single immediate check (default `900` auto / `30` manual) |
-| `DAEDALUS_ON_MISSING` | `on_missing` | missing-artifact policy: `skip` = clean gated no-op wrap (auto default); `build` = fall back to invoking the Daedalus build_and_scan chain as before (manual default) |
+| `DAEDALUS_REUSE_WAIT` | `reuse_wait` | seconds to wait for the build step's artifact tag; `0` (default) = single immediate check, enough because the build step already ran |
+| `DAEDALUS_ON_MISSING` | `on_missing` | missing-artifact policy: `skip` (default) = clean gated no-op wrap; `build` = standalone fallback that invokes the Daedalus chain itself (not used by the shipped workflows) |
 
-The Daedalus workflows need the widest step token: `payload.read, payload.write, file.read, file.write, tag.read, tag.write, eventing.write` (the union of what Erebus and Daedalus need).
+Each step mints its own narrow token: the build step needs `payload.read, file.read, file.write, tag.read, tag.write` (what Daedalus needs), the wrap step `payload.read, payload.write, file.read, tag.read, tag.write`. No step requests `eventing.write`; that scope was only needed when the build was invoked through the `eventingInvokeCustomFunction` mutation, which the two-step chain no longer does.
 
 ### The scan gate
 
 Both `SCAN_THRESHOLD` (Daedalus pipeline) and the `scan_gate` input on `wrap_payload` (Sphinx pipeline) abort the wrap before any artifact is built when the scan verdict is bad. Risk ranks `low < medium < high < critical`. `SCAN_THRESHOLD` aborts at or above the configured level; `none` disables the gate. `scan_gate` skips the wrap when the Sphinx verdict on the payload is `high` or `critical`.
 
-### The consume-first gate (v2)
+### Gated behind the Daedalus build step (v2)
 
-`daedalus_ia_pipeline` v2 does not duplicate Daedalus's CI build. Daedalus's own container ships an `auto_build` workflow that already triggers on `payload_build_finish` and runs the Daedalus CI loader build, tagging the source payload with the artifact file id and scan verdict; the Erebus auto wrap polls the source payload's newest daedalus tag for `data.artifact_file_id` (`DAEDALUS_REUSE_WAIT`; `0` is a single immediate check) and wraps that artifact, skipping as a clean gated no-op when no Daedalus build exists (`DAEDALUS_ON_MISSING: skip`). The manual workflow consumes an existing build when present and otherwise builds on demand (`DAEDALUS_ON_MISSING: build`). Two dependencies to note: the tag only appears when Daedalus is configured with `LITTERBOX_URL` (its scan phase is what tags `artifact_file_id`), and Daedalus's `auto_build` currently has no re-entrancy guard of its own and also fires on wrapper artifacts; the fix is `trigger_data.payload_types` on their side, in the Daedalus repo, not patched here.
+The Daedalus workflows chain rather than duplicate: step 1 is Daedalus's own `build_and_scan` function invoked as a workflow step (the same pattern as the Sphinx step in the scan-gated workflow), and step 2 wraps only the artifact that step produced. If the build step fails or leaves no artifact, the wrap is a clean gated skip (`DAEDALUS_ON_MISSING: skip`); the loader is never rebuilt inside the wrap step. Two things to note: disable Daedalus's own `Auto Build` workflow while `daedalus_loader_wrap` is enabled (it listens to the same `payload_build_finish` trigger and would produce a second CI build), and the wrap step finds the loader through the tag Daedalus's scan phase writes, so Daedalus must be configured with `LITTERBOX_URL`. Daedalus's `auto_build` also has no re-entrancy guard of its own and fires on wrapper artifacts; the fix is `trigger_data.payload_types` on their side, in the Daedalus repo, not patched here.
 
 ### full_matrix and phishing_kit
 

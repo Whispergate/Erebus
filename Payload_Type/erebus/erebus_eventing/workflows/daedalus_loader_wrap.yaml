@@ -1,14 +1,13 @@
-# NOTE: editing this workflow in the Mythic Eventing UI or restarting the container
+# Gated behind the Daedalus build step: step 1 invokes Daedalus's own
+# build_and_scan custom function; step 2 consumes its loader artifact and
+# wraps it. Both steps run only when a payload build finishes.
+# NOTE: Daedalus's own "Auto Build" workflow listens to the same trigger.
+# Disable it in the Eventing UI while this workflow is enabled, or every
+# payload build triggers two CI loader builds.
+# Editing this YAML in the Mythic Eventing UI (or restarting the container)
 # re-registers the workflow definition - Mythic stores workflow definitions in its DB.
-# DEPENDENCY: this workflow is gated behind Daedalus's own auto_build workflow. The
-# Daedalus container must be installed and its auto_build workflow enabled: it already
-# triggers on payload_build_finish and runs the Daedalus CI loader build, tagging the
-# source payload with the artifact file id and scan verdict. The artifact reaches the
-# payload tag only when Daedalus is configured with LITTERBOX_URL, since the Daedalus
-# scan phase is what tags data.artifact_file_id. This workflow consumes that artifact
-# instead of duplicating the CI build.
-name: "Erebus Daedalus Loader Auto Wrap"
-description: "Wait for the Daedalus auto_build workflow's loader artifact for the fresh payload, then wrap it into configured Erebus initial-access artifacts; skips when no Daedalus build is available"
+name: Erebus Daedalus Loader Auto Wrap
+description: Chain Daedalus's build_and_scan with an Erebus IA wrap - the loader is built and scanned in step 1, then wrapped into configured initial-access artifacts in step 2; a failed or absent build gates the wrap off
 trigger: payload_build_finish
 trigger_data:
     payload_types: []
@@ -17,33 +16,76 @@ keywords:
     - daedalus
     - loader
     - pipeline
-run_as: bot
 environment:
+    # Step 1 - Daedalus build (keys mirror Daedalus's own auto_build workflow)
+    PROVIDER: jenkins
+    JOB: ""
+    JENKINS_URL: ""
+    JENKINS_USER: ""
+    JENKINS_TOKEN: ""
+    LANGUAGE: c-mingw
+    OUTPUT_FORMAT: exe
+    OBFUSCATION: calypso
+    CALYPSO_MODE: standalone
+    PACKER_PRESET: ""
+    PACKER_FLAGS: ""
+    SIGNING_PROFILE: none
+    PE_SANITISE: "true"
+    TARGET_ARCH: amd64
+    TIMEOUT: "600"
+    LITTERBOX_SCAN: "true"
+    LITTERBOX_URL: ""
+    SCAN_TYPE: all
+    OPERATOR_ID: ""
+    CAMPAIGN_TAG: ""
+    # Step 2 - Erebus wrap
     FORMATS: '[{"preset":"iso"},{"preset":"lnk"}]'
-    OVERRIDES: '{}'
-    TAG_ARTIFACTS: 'true'
-    TIMEOUT: '900'
-    DAEDALUS_REUSE_WAIT: '900'
-    DAEDALUS_ON_MISSING: 'skip'
-    DAEDALUS_CONTAINER: 'daedalus'
-    PROVIDER: 'jenkins'
-    JOB: ''
-    LANGUAGE: 'c-mingw'
-    LITTERBOX_URL: ''
-    SCAN_TYPE: 'all'
-    EDR_PROFILE: ''
-    OBFUSCATION: 'calypso'
-    PACKER_PRESET: ''
-    PACKER_FLAGS: ''
-    SIGNING_PROFILE: 'none'
-    PE_SANITISE: 'true'
-    TARGET_ARCH: 'amd64'
-    ARTIFACT_NAME: ''
-    DAEDALUS_TIMEOUT: '600'
-    SCAN_THRESHOLD: 'none'
+    OVERRIDES: "{}"
+    TAG_ARTIFACTS: "true"
+    WRAP_TIMEOUT: "900"
+    SCAN_THRESHOLD: none
+    DAEDALUS_REUSE_WAIT: "0"
+    DAEDALUS_ON_MISSING: skip
+run_as: bot
 steps:
-    - name: daedalus_ia_pipeline
-      description: Consume the Daedalus auto_build workflow's loader artifact for the triggering payload, then wrap it into configured Erebus initial-access artifacts; gated no-op when no Daedalus build exists
+    - name: build_and_scan
+      description: Build the loader via Daedalus, upload it to Mythic, and scan it via LitterBox
+      action: custom_function
+      action_data:
+          container_name: daedalus
+          function_name: build_and_scan
+      inputs:
+          provider: env.PROVIDER
+          job: env.JOB
+          jenkins_token: env.JENKINS_TOKEN
+          mythic_api_token:
+              type: mythic.apitoken
+              scopes:
+                  - payload.read
+                  - file.read
+                  - file.write
+                  - tag.read
+                  - tag.write
+          payload_uuid: env.uuid
+          timeout: env.TIMEOUT
+          language: env.LANGUAGE
+          output_format: env.OUTPUT_FORMAT
+          obfuscation: env.OBFUSCATION
+          calypso_mode: env.CALYPSO_MODE
+          packer_preset: env.PACKER_PRESET
+          packer_flags: env.PACKER_FLAGS
+          signing_profile: env.SIGNING_PROFILE
+          pe_sanitise: env.PE_SANITISE
+          target_arch: env.TARGET_ARCH
+          litterbox_scan: env.LITTERBOX_SCAN
+          litterbox_url: env.LITTERBOX_URL
+          scan_type: env.SCAN_TYPE
+          operator_id: env.OPERATOR_ID
+          campaign_tag: env.CAMPAIGN_TAG
+    - name: wrap_payload_ia
+      description: Consume the loader artifact Daedalus just produced and wrap it into the configured Erebus initial-access formats; skipped when the build step left no artifact
+      depends_on:
+          - build_and_scan
       action: custom_function
       action_data:
           container_name: erebus_eventing
@@ -53,24 +95,9 @@ steps:
           formats: env.FORMATS
           overrides: env.OVERRIDES
           tag_artifacts: env.TAG_ARTIFACTS
-          timeout: env.TIMEOUT
+          timeout: env.WRAP_TIMEOUT
           reuse_wait: env.DAEDALUS_REUSE_WAIT
           on_missing: env.DAEDALUS_ON_MISSING
-          daedalus_container: env.DAEDALUS_CONTAINER
-          provider: env.PROVIDER
-          job: env.JOB
-          language: env.LANGUAGE
-          litterbox_url: env.LITTERBOX_URL
-          scan_type: env.SCAN_TYPE
-          edr_profile: env.EDR_PROFILE
-          obfuscation: env.OBFUSCATION
-          packer_preset: env.PACKER_PRESET
-          packer_flags: env.PACKER_FLAGS
-          signing_profile: env.SIGNING_PROFILE
-          pe_sanitise: env.PE_SANITISE
-          target_arch: env.TARGET_ARCH
-          artifact_name: env.ARTIFACT_NAME
-          daedalus_timeout: env.DAEDALUS_TIMEOUT
           scan_threshold: env.SCAN_THRESHOLD
           mythic_api_token:
               type: mythic.apitoken
@@ -78,7 +105,5 @@ steps:
                   - payload.read
                   - payload.write
                   - file.read
-                  - file.write
                   - tag.read
                   - tag.write
-                  - eventing.write
