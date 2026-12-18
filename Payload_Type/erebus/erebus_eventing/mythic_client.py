@@ -136,13 +136,22 @@ _TAG_SOURCE = "erebus_eventing"
 # ---------------------------------------------------------------------------
 
 async def _gql(headers: dict, query: str, variables: dict) -> dict:
-    """POST one GraphQL request; return body['data']; raise on errors."""
+    """POST one GraphQL request; return body['data']; raise on errors.
+
+    The Mythic nginx edge canonicalizes /graphql to /graphql/ with a 301,
+    which httpx surfaces as an error instead of following. Retry once
+    against the redirect Location, preserving method and body (httpx
+    cannot be trusted to keep POST on a 301 across versions).
+    """
+    url = MYTHIC_GRAPHQL
+    payload = {"query": query, "variables": variables}
     async with httpx.AsyncClient(verify=VERIFY_SSL, timeout=_TIMEOUT) as client:
-        r = await client.post(
-            MYTHIC_GRAPHQL,
-            headers=headers,
-            json={"query": query, "variables": variables},
-        )
+        r = await client.post(url, headers=headers, json=payload)
+        if r.status_code in (301, 302, 307, 308):
+            location = r.headers.get("location", "")
+            if location:
+                url = str(httpx.URL(url).join(location))
+                r = await client.post(url, headers=headers, json=payload)
         r.raise_for_status()
         body = r.json()
         if "errors" in body:

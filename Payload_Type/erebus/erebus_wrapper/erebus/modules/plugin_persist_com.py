@@ -27,7 +27,7 @@ OPSEC notes:
 """
 
 import os
-from ..plugin_base import ErebusPlugin, PluginMetadata, PluginCategory
+from .plugin_base import ErebusPlugin, PluginMetadata, PluginCategory
 
 
 _plugin = ErebusPlugin(
