@@ -1,0 +1,73 @@
+# NOTE: editing this workflow in the Mythic Eventing UI or restarting the container
+# re-registers the workflow definition - Mythic stores workflow definitions in its DB.
+name: "Erebus Daedalus Loader Auto Wrap"
+description: "Automatically build and scan a Daedalus loader from the fresh payload, then wrap it into configured Erebus initial-access artifacts"
+trigger: payload_build_finish
+trigger_data:
+    payload_types: []
+keywords:
+    - erebus
+    - daedalus
+    - loader
+    - pipeline
+run_as: bot
+environment:
+    FORMATS: '[{"preset":"iso"},{"preset":"lnk"}]'
+    OVERRIDES: '{}'
+    TAG_ARTIFACTS: 'true'
+    TIMEOUT: '900'
+    DAEDALUS_CONTAINER: 'daedalus'
+    PROVIDER: 'jenkins'
+    JOB: ''
+    LANGUAGE: 'c-mingw'
+    LITTERBOX_URL: ''
+    SCAN_TYPE: 'all'
+    EDR_PROFILE: ''
+    OBFUSCATION: 'calypso'
+    PACKER_PRESET: ''
+    PACKER_FLAGS: ''
+    SIGNING_PROFILE: 'none'
+    PE_SANITISE: 'true'
+    TARGET_ARCH: 'amd64'
+    ARTIFACT_NAME: ''
+    DAEDALUS_TIMEOUT: '600'
+    SCAN_THRESHOLD: 'none'
+steps:
+    - name: daedalus_ia_pipeline
+      description: Build and scan a Daedalus loader from the triggering payload, then wrap it into configured Erebus initial-access artifacts
+      action: custom_function
+      action_data:
+          container_name: erebus_eventing
+          function_name: daedalus_ia_pipeline
+      inputs:
+          payload_uuid: env.uuid
+          formats: env.FORMATS
+          overrides: env.OVERRIDES
+          tag_artifacts: env.TAG_ARTIFACTS
+          timeout: env.TIMEOUT
+          daedalus_container: env.DAEDALUS_CONTAINER
+          provider: env.PROVIDER
+          job: env.JOB
+          language: env.LANGUAGE
+          litterbox_url: env.LITTERBOX_URL
+          scan_type: env.SCAN_TYPE
+          edr_profile: env.EDR_PROFILE
+          obfuscation: env.OBFUSCATION
+          packer_preset: env.PACKER_PRESET
+          packer_flags: env.PACKER_FLAGS
+          signing_profile: env.SIGNING_PROFILE
+          pe_sanitise: env.PE_SANITISE
+          target_arch: env.TARGET_ARCH
+          artifact_name: env.ARTIFACT_NAME
+          daedalus_timeout: env.DAEDALUS_TIMEOUT
+          scan_threshold: env.SCAN_THRESHOLD
+          mythic_api_token:
+              type: mythic.apitoken
+              scopes:
+                  - payload.read
+                  - payload.write
+                  - file.read
+                  - file.write
+                  - tag.read
+                  - tag.write
+                  - eventing.write

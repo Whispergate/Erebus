@@ -1,9 +1,0 @@
-{
-  "rabbitmq_host": "10.12.10.11",
-  "rabbitmq_port": 5672,
-  "rabbitmq_password": "lqhMJaFuyn2hSe7wjTRO6Jwg45NpEc",
-  "mythic_server_host": "10.12.10.11",
-  "mythic_server_grpc_port": 17444,
-  "mythic_server_port": 17443,
-  "debug_level": "debug"
-}

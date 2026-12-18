@@ -114,6 +114,9 @@ RUN wineboot --init >/dev/null 2>&1 || true; \
 WORKDIR /Mythic/
 
 COPY [".", "."]
+# v4 hygiene: strip CRLF from checked-out Python sources (the Windows
+# working tree is CRLF; the Linux container wants LF)
+RUN find . -name '*.py' -exec sed -i 's/\r$//' {} +
 
 # Move the prewarmed node_modules into the source-of-truth agent_code path
 # so that builder.py's per-build copytree picks it up (it copies the whole
@@ -126,6 +129,9 @@ RUN set -eux; \
     fi; \
     rm -rf /tmp/electron-prewarm
 
+# v4 checklist: explicit grpcio upgrade so the container speaks the
+# v4 server's gRPC surface regardless of what the base image shipped
 RUN pip3 install -r requirements.txt --break-system-packages
+RUN pip3 install --upgrade 'grpcio>=1.78.0' --break-system-packages
 
 CMD ["python3", "main.py"]

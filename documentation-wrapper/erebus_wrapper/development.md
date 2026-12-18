@@ -14,7 +14,7 @@ Erebus is a Mythic C2 wrapper payload type that takes raw shellcode and produces
 - **Multiple loaders** - Shellcode Loader (C++, 8 injection methods), ClickOnce (.NET 7, 6 injection methods), VM Loader (vmkit RISC-VM-based, 3 self-injection methods), and DLL Hijacking proxy generation.
 - **Obfuscation pipeline** - compression / encryption / encoding chain via Shellcrypt, with RC4, XOR, AES-ECB, and AES-CBC all supported by the C++ loader via BCrypt.
 - **Custom shellcode** - upload raw bytes from any external C2 (Cobalt Strike, Havoc, Sliver, msfvenom) to replace Mythic's payload. PE/DLL/.NET assemblies can be converted to shellcode via the Donut plugin.
-- **Triggers** - Windows: LNK, BAT, MSI, MSC, ClickOnce, HTML Smuggling, ClickFix, HTA, URL shortcut, JScript/WSF, CHM, SVG Smuggling. Linux: Bash (.sh), Desktop (XDG .desktop). macOS: Command (.command), AppleScript (.scpt), PKG installer, AppBundle (unsigned .app bundle), AppBundle-AdHoc (ad-hoc signed .app bundle), DMG (UDZO disk image). Cross-platform: HTML Smuggling, QR. 0.0 Target OS is selected via the `0.0 Target OS` BuildParameter.
+- **Triggers** - Windows: LNK, BAT, MSI, MSC, ClickOnce, HTML Smuggling, ClickFix, HTA, URL shortcut, JScript/WSF, CHM, SVG Smuggling. Linux: Bash (.sh), Desktop (XDG .desktop). macOS: Command (.command), AppleScript (.scpt), PKG installer, AppBundle (unsigned .app bundle), AppBundle-AdHoc (ad-hoc signed .app bundle), DMG (UDZO disk image). Cross-platform: HTML Smuggling, QR. The target OS is selected natively by Mythic v4 in the payload creation dialog (Windows / Linux / MacOS); build parameters are gated per OS via each parameter's `supported_os`.
 - **Containers** - ISO, VHD, 7z, Zip, MSI, Electron fake-installer, and AppInstaller/MSIX. Any inner container can be wrapped in an outer ISO/VHD/ZIP/7z transport via `3.0T Outer Transport`.
 - **MalDocs** - Linux-native Excel document generation (XLSM/XLSX/XLAM) with a built-in MS-OVBA-compliant `vbaProject.bin` compiler, four VBA loader techniques, runtime payload discovery, XLL add-in generation, and an optional Windows-side COM re-injection path. Word (DOTM remote template injection) and PowerPoint (PPTM/PPAM) formats via the OfficeDocs plugin.
 - **Code signing** - self-signed, URL-spoofed, or operator-supplied PFX/P12 certificates via `osslsigncode`.
@@ -120,7 +120,7 @@ Erebus is a Mythic C2 wrapper payload type that takes raw shellcode and produces
 ### Pipeline stages
 
 1. **Input & header check** - Mythic passes raw shellcode (or the operator supplies custom shellcode via `0.0a Enable Custom Shellcode`). The builder rejects PE files via an MZ-header check and fails the build cleanly.
-2. **Shellcode obfuscation** - For Shellcode Loader and ClickOnce, Shellcrypt applies compression → encryption → encoding → output formatting in sequence; the key and IV are rendered into the loader config template. For VM Loader this stage is bypassed - raw shellcode bytes are written directly to `shellcode.hpp`; the `vmloader_builder` native tool then XOR-encrypts them with `derive_key(VM_IR_SEED)` and emits `embedded.h`. The VM Loader's `embedded` step and final compile both receive the same per-build random values for `VM_IR_SEED`, opcode forward map (`VM_FWD_0`–`VM_FWD_7`), and key derivation base (`VM_KEY_BASE_0`–`VM_KEY_BASE_5`), ensuring the builder and loader always share the same keying material.
+2. **Shellcode obfuscation** - For Shellcode Loader and ClickOnce, Shellcrypt applies compression → encryption → encoding → output formatting in sequence; the key and IV are rendered into the loader config template. For VM Loader this stage is bypassed - raw shellcode bytes are written directly to `shellcode.hpp`; the `vmloader_builder` native tool then XOR-encrypts them with `derive_key(VM_IR_SEED)` and emits `embedded.h`. The VM Loader's `embedded` step and final compile both receive the same per-build random values for `VM_IR_SEED`, opcode forward map (`VM_FWD_0`-`VM_FWD_7`), and key derivation base (`VM_KEY_BASE_0`-`VM_KEY_BASE_5`), ensuring the builder and loader always share the same keying material.
 3. **Loader configuration** - Jinja2 templates in [agent_code/templates/](Payload_Type/erebus_wrapper/erebus_wrapper/agent_code/templates/) (`config.hpp`, `InjectionConfig.cs`, `guardrail.hpp`, `proxy.def`) are rendered with user parameters + obfuscation metadata. VM Loader has no Jinja2 config template - all configuration is encoded in the IR program emitted by `vmloader_builder`.
 4. **Loader compilation** - the Shellcode Loader is built via MinGW-w64 from [Erebus.Loaders/Erebus.Loader/](Payload_Type/erebus_wrapper/erebus_wrapper/agent_code/Erebus.Loaders/Erebus.Loader/); ClickOnce uses `dotnet publish` from [Erebus.Loaders/Erebus.ClickOnce/](Payload_Type/erebus_wrapper/erebus_wrapper/agent_code/Erebus.Loaders/Erebus.ClickOnce/); VM Loader is a two-step build - `make embedded` compiles and runs the native `vmloader_builder` to produce `include/embedded.h`, then `make all` cross-compiles the Windows PE from [Erebus.Loaders/Erebus.VMLoader/](Payload_Type/erebus_wrapper/erebus_wrapper/agent_code/Erebus.Loaders/Erebus.VMLoader/).
 5. **Code signing** - if `6.0 Codesign Loader = True`, the compiled artefact is signed via `osslsigncode` with a self-signed, URL-spoofed, or operator-provided certificate.
@@ -135,25 +135,29 @@ Each stage reports its progress to Mythic via the Build Step Reference section b
 
 Every BuildParameter defined in [builder.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/builder.py) is listed once, in order.
 
-### 0.0 – 0.0b · Main Payload Type & Custom Shellcode
+OS selection is native v4: the OS is chosen in the payload creation dialog (there is no OS-selection build parameter), and every OS-specific build parameter below is gated to its OS via `BuildParameter.supported_os`; parameters with no OS gate are cross-platform.
+
+### 0.0 - 0.0b · Main Payload Type & Custom Shellcode
 
 - **0.0 Main Payload Type** - `Loader` (Shellcode Loader or ClickOnce) or `Hijack` (DLL proxy hijacking). Determines which downstream parameters are visible.
 - **0.0a Enable Custom Shellcode** - when `True`, the operator uploads a raw shellcode blob via `0.0b` that replaces the Mythic-generated payload entirely. Use this to wrap payloads from Cobalt Strike, Havoc, Sliver, or msfvenom.
 - **0.0b Custom Shellcode File** - raw binary shellcode upload. Rejected if it has a PE `MZ` header (the MZ check catches accidentally uploading a compiled exe).
 
-### 0.1 – 0.2a · Loader selection
+### 0.1 - 0.2a · Loader selection
 
 - **0.1 Loader Type** - `Shellcode Loader`, `ClickOnce`, or `VM Loader`. Only visible when `Main Payload Type = Loader`.
+- **0.1b Loader Source** - `Erebus Loader` (default: compile an in-house loader) or `Provided Loader` (stage an operator-uploaded binary as the payload). Windows Shellcode Loader chain only.
+- **0.1c Provided Loader File** - the pre-built loader PE to stage, visible when `0.1b Loader Source = Provided Loader`. The file must start with an `MZ` header; the build fails with a clear error otherwise. When set, the Shellcrypt obfuscation pass and the Erebus.Loaders compile are skipped entirely and the binary is written straight to `payload/erebus.<0.2 Loader Format>`. Code signing, containers, triggers, decoys, and persistence then apply to the provided binary as normal. The `test` build configuration (`0.3`) is ignored on this path.
 - **0.2 Loader Format** - output format for the Shellcode Loader and VM Loader: `exe`, `dll`, or `xll`. Each maps to a different compile target in the respective loader Makefile. Hidden for ClickOnce.
 - **0.2a Loader Architecture** - `x64` or `x86`. Applies to Shellcode Loader and VM Loader. Hidden for ClickOnce.
 
-### 0.3 – 0.3a · Loader build configuration
+### 0.3 - 0.3a · Loader build configuration
 
 - **0.3 Loader Build Configuration** - `Debug` or `Release` for the Shellcode Loader and VM Loader (Shellcode Loader also supports `test` for per-injection-type test builds).
 - **0.3 ClickOnce Build Configuration** - `Debug` or `Release` for the ClickOnce loader.
 - **0.3a ClickOnce Architecture** - `x64` or `x86` target for the .NET publish.
 
-### 0.4 – 0.7 · Injection configuration
+### 0.4 - 0.7 · Injection configuration
 
 - **0.4 Shellcode Loader - Injection Type** - the C++ loader's injection technique. Hidden when `0.1 = VM Loader`:
   - `1` - `NtMapViewOfSection` (section-mapping injection, remote)
@@ -175,7 +179,7 @@ Every BuildParameter defined in [builder.py](Payload_Type/erebus_wrapper/erebus_
 - **0.6 ClickOnce - Injection Method** - the .NET loader's injection technique: `createfiber`, `earlycascade`, `poolparty`, `classic` (CreateRemoteThread), `enumdesktops` (self-callback), or `appdomain`.
 - **0.7 ClickOnce - Target Process** - target process for ClickOnce remote injection methods.
 
-### 0.5a – 0.5l · Shellcode Loader guardrails
+### 0.5a - 0.5l · Shellcode Loader guardrails
 
 Compile-time anti-analysis checks baked into the C++ loader. All are hidden unless `0.5a = True`.
 
@@ -183,7 +187,7 @@ Compile-time anti-analysis checks baked into the C++ loader. All are hidden unle
 - **0.5b Check IsDebuggerPresent** - PEB-based debugger check.
 - **0.5c Check Remote Debugger** - `CheckRemoteDebuggerPresent` equivalent.
 - **0.5d Check Debugger Processes** - scans running processes for known debuggers (x64dbg, windbg, ollydbg, ida, …).
-- **0.5e Check Hardware Breakpoints** - `Dr0`–`Dr7` register scan.
+- **0.5e Check Hardware Breakpoints** - `Dr0`-`Dr7` register scan.
 - **0.5f Check Timing Anomalies** - `RDTSC` / `GetTickCount` delta check for single-stepping.
 - **0.5f1 Check Sandbox Environment** - VM artefact scan (MAC prefixes, loaded drivers, etc.).
 - **0.5g Hostname Whitelist** - comma-separated list of allowed hostnames.
@@ -193,9 +197,9 @@ Compile-time anti-analysis checks baked into the C++ loader. All are hidden unle
 - **0.5k IP Blacklist** - comma-separated list of blocked local IPs.
 - **0.5l Domain Whitelist** - comma-separated list of allowed AD domains.
 
-The DLL-hijack path has an equivalent set under `1.1` – `1.1k` (see below).
+The DLL-hijack path has an equivalent set under `1.1` - `1.1k` (see below).
 
-### 0.5m – 0.5o · Evasion backends
+### 0.5m - 0.5o · Evasion backends
 
 Shared between the Shellcode Loader, VM Loader, and DLL-hijack paths. ClickOnce path is unaffected.
 
@@ -206,7 +210,7 @@ Shared between the Shellcode Loader, VM Loader, and DLL-hijack paths. ClickOnce 
 - **0.5n Callstack Spoofing** - enable `SpoofCall()` dispatch for Nt* calls. `InitCallstackSpoof()` runs in `RunEvasionPatches()` and locates an `add rsp, 0x68; ret` gadget inside the configured module list (see `0.5o`). Call sites fill `SpoofContext` and jump through the gadget, leaving a fake return frame pointing at the host module. Hidden for ClickOnce and x86.
 - **0.5o Callstack Spoof Modules** - comma-separated module names scanned, in order, for the gadget. First match wins. PEB-walk only - modules must already be mapped in the host process. Default: `ntdll.dll,kernel32.dll,kernelbase.dll`. Hidden unless `0.5n = True`. Displacement is fixed at `0x68` to match the `sub rsp, 112` frame in `callstack_spoof_gas.S`; changing it requires matching ASM edits. Operators can swap in modules that blend with the target host's benign telemetry (e.g. `user32.dll` in GUI procs, `winhttp.dll` in network tools) so the first spoofed frame above the Nt* call looks unremarkable.
 
-### 0.5p – 0.5v · Sleep obfuscation and runtime evasion patches
+### 0.5p - 0.5v · Sleep obfuscation and runtime evasion patches
 
 - **0.5 PPID Spoof** - when enabled, `CreateProcessSuspended()` attaches a `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` attribute that makes the spawned target process appear as a child of the chosen parent rather than the loader process. Only active for remote injection modes (`CONFIG_INJECTION_MODE == 1`). [T1134.004]
 - **0.5 PPID Spoof Target** - the process to impersonate as parent. Choices: `explorer.exe`, `svchost.exe`, `RuntimeBroker.exe`, `sihost.exe`, `winlogon.exe`. The name is passed as `CONFIG_PPID_SPOOF_TARGET_NAME` and hashed at compile time using the per-build FNV1a seed. Visible only when `0.5 PPID Spoof = True`.
@@ -239,7 +243,7 @@ Shared between the Shellcode Loader, VM Loader, and DLL-hijack paths. ClickOnce 
 
 - **0.8 Output Extension Source** - `Trigger` or `MalDoc`. Determines whether the `0.9*` block renders as trigger parameters or MalDoc parameters.
 
-### 0.9 – 0.9c · Trigger configuration
+### 0.9 - 0.9c · Trigger configuration
 
 Only visible when `0.8 = Trigger`.
 
@@ -252,7 +256,7 @@ Only visible when `0.8 = Trigger`.
 - **0.9b Trigger Command** - command-line arguments passed to the trigger binary (also used as the target URL for `URL` type).
 - **0.9c ClickFix Command** - PowerShell or cmd command copied to the victim's clipboard when they click the fake CAPTCHA "verify" button. Only visible when `0.9 = ClickFix`.
 
-### 0.9 – 0.9p · MalDoc configuration
+### 0.9 - 0.9p · MalDoc configuration
 
 Only visible when `0.8 = MalDoc`. Note that `0.9` is multiplexed: the same parameter name appears in both trigger and MalDoc modes with different semantics.
 
@@ -284,7 +288,7 @@ Only visible when `0.8 = MalDoc`. Note that `0.9` is multiplexed: the same param
 - **0.13 Decoy File Inclusion** - toggle to include a decoy document in the final payload.
 - **0.13 Decoy File** - upload a PDF / DOCX / XLSX / etc. When omitted, a generic example decoy is used.
 
-### 1.0 – 1.1k · DLL Hijacking
+### 1.0 - 1.1k · DLL Hijacking
 
 Only visible when `0.0 Main Payload Type = Hijack`.
 
@@ -292,9 +296,9 @@ Only visible when `0.0 Main Payload Type = Hijack`.
 - **1.0a Hijack Loader Architecture** - `x64` or `x86`.
 - **1.0b Hijack Build Configuration** - `Debug` or `Release`.
 - **1.1 Use Built-in Guardrails** - master switch for the hijack-path guardrails.
-- **1.1a – 1.1k** - same set as `0.5a` – `0.5l` but rendered into the hijack loader config (debugger / remote debugger / debugger processes / hardware breakpoints / timing / host, user, IP, domain whitelists + blocklists).
+- **1.1a - 1.1k** - same set as `0.5a` - `0.5l` but rendered into the hijack loader config (debugger / remote debugger / debugger processes / hardware breakpoints / timing / host, user, IP, domain whitelists + blocklists).
 
-### 2.0 – 2.3 · Shellcrypt options
+### 2.0 - 2.3 · Shellcrypt options
 
 Applies to Shellcode Loader and ClickOnce. When `0.1 Loader Type = VM Loader` these parameters are still visible but the obfuscation they control is **not applied** - the builder writes raw shellcode bytes directly to `shellcode.hpp` and the `vmloader_builder` native tool applies its own XOR encryption via `derive_key(VM_IR_SEED)` when generating `include/embedded.h`. Setting any Shellcrypt option while using VM Loader has no effect.
 
@@ -305,14 +309,14 @@ Applies to Shellcode Loader and ClickOnce. When `0.1 Loader Type = VM Loader` th
 
 See [OPSEC]({{% relref "/wrappers/erebus_wrapper/opsec.md" %}}) for the tradecraft considerations on each obfuscation stage.
 
-### 3.0 – 3.2 · Container selection
+### 3.0 - 3.2 · Container selection
 
 - **3.0 Container Type** - `ISO`, `VHD`, `7z`, `Zip`, `MSI`, `Electron`, or `AppInstaller`. See [Plugins → Container plugins]({{% relref "/wrappers/erebus_wrapper/plugins.md" %}}) for the full per-container description.
 - **3.0T Outer Transport** - `None` (default), `ISO`, `VHD`, `ZIP`, or `7z`. When set to anything other than `None`, the inner container produced by `3.0` is wrapped inside this outer transport layer. Useful for MOTW bypass (Electron inside ISO/VHD) or policy bypass (Electron inside VHD when ISO is blocked). Volume label for ISO/VHD outer transport is taken from `4.0 ISO Volume ID`.
-- **3.1 Compression Level** - `0` – `9`; only visible for `7z` and `Zip`.
+- **3.1 Compression Level** - `0` - `9`; only visible for `7z` and `Zip`.
 - **3.2 Archive Password** - optional password for `7z` and `Zip` archives.
 
-### 3.AI0 – 3.AI2 · AppInstaller / MSIX container
+### 3.AI0 - 3.AI2 · AppInstaller / MSIX container
 
 Only visible when `3.0 Container Type = AppInstaller`.
 
@@ -320,7 +324,7 @@ Only visible when `3.0 Container Type = AppInstaller`.
 - **3.AI1 MSIX Package Name** - MSIX identity package name (no spaces). Shown in **Settings → Apps**. Default `"Microsoft.WindowsUpdate"`.
 - **3.AI2 MSIX Display Name** - Friendly display name shown in the App Installer UI and **Settings → Apps**. Default `"Windows Update Assistant"`.
 
-### 3.E0 – 3.E8 · Electron container
+### 3.E0 - 3.E8 · Electron container
 
 All hidden unless `3.0 Container Type = Electron`. These map to PE resource fields baked into the portable exe via electron-builder's `rcedit` pass, plus the wizard's runtime config.
 
@@ -335,7 +339,7 @@ All hidden unless `3.0 Container Type = Electron`. These map to PE resource fiel
 - **3.E7 Electron File Description** - `package.json.description` → PE `FileDescription`. Default `"Setup"`.
 - **3.E8 Electron Copyright** - `electron-builder.yml.copyright` → PE `LegalCopyright`. Default empty.
 
-### 3.P0 – 3.P3 · Electron persistence
+### 3.P0 - 3.P3 · Electron persistence
 
 All hidden unless `3.0 Container Type = Electron` AND `3.P0 = True`. When enabled, the loader is copied to a permanent location and a persistence mechanism is registered **before** the loader is spawned for the first time.
 
@@ -348,7 +352,7 @@ All hidden unless `3.0 Container Type = Electron` AND `3.P0 = True`. When enable
 - **3.P2 Persistence Name** - display name / registry value name / task name. Defaults to `3.E0 Electron Product Name` if left empty.
 - **3.P3 Persistence Install Dir** - `%APPDATA%` (default) or `%LOCALAPPDATA%`. Controls where the loader copy is written before the persistence pointer is registered.
 
-### 3.E9 – 3.E9p · Electron runtime guardrails
+### 3.E9 - 3.E9p · Electron runtime guardrails
 
 All hidden unless `3.0 Container Type = Electron` AND `3.E9 = True`. The guardrails defer the `%TEMP%\inst-<uuid>` loader copy and the spawn until **both** a renderer-side interaction gate and a main-process environment gate pass. Failures are silent - the wizard still shows fake progress → Finish, but the loader is never staged.
 
@@ -365,9 +369,9 @@ All hidden unless `3.0 Container Type = Electron` AND `3.E9 = True`. The guardra
 - **3.E9m Min CPU Count** - rejects hosts with fewer than N logical CPUs. Default `2`.
 - **3.E9n Min Memory (MB)** - rejects hosts with less than N MB RAM. Default `2048`.
 - **3.E9o Max Idle Seconds** - rejects if system idle time > N seconds. Default `0` (off).
-- **3.E9p Pre-Spawn Delay (ms)** - sleep N ms *after* all other checks pass but *before* the file copy. Use 5000–15000 to time out short-lived sandbox detonation windows. Default `0` (off).
+- **3.E9p Pre-Spawn Delay (ms)** - sleep N ms *after* all other checks pass but *before* the file copy. Use 5000-15000 to time out short-lived sandbox detonation windows. Default `0` (off).
 
-### 4.0 – 4.2 · ISO container
+### 4.0 - 4.2 · ISO container
 
 Only visible when `3.0 Container Type = ISO`.
 
@@ -375,7 +379,7 @@ Only visible when `3.0 Container Type = ISO`.
 - **4.1 ISO enable Autorun** - generate `autorun.inf` (note: AutoRun is ignored on hard-disk-class volumes since Windows 7; Explorer still displays the custom icon/label).
 - **4.2 ISO Backdoor File** - upload an existing ISO to inject the payload into rather than creating a fresh one.
 
-### 5.0 – 5.9 · MSI container
+### 5.0 - 5.9 · MSI container
 
 Only visible when `3.0 Container Type = MSI`.
 
@@ -390,7 +394,7 @@ Only visible when `3.0 Container Type = MSI`.
 - **5.8 MSI Execution Condition** - MSI condition expression (default `"NOT REMOVE"` = install-only).
 - **5.9 MSI Custom Action Name** - identifier for the custom action (empty = random).
 
-### 6.0 – 6.6 · Code signing
+### 6.0 - 6.6 · Code signing
 
 Only visible when `6.0 Codesign Loader = True`.
 
@@ -404,7 +408,7 @@ Only visible when `6.0 Codesign Loader = True`.
 
 See [OPSEC → Code Signing]({{% relref "/wrappers/erebus_wrapper/opsec.md" %}}) for what each signing mode actually buys the operator.
 
-### 10.0 – 10.2 · Standalone persistence (group 12 - Persistence)
+### 10.0 - 10.2 · Standalone persistence (group 12 - Persistence)
 
 Generate operator-delivered persistence artifacts alongside the payload. Artifacts are placed in `payload/persistence/` and are not automatically installed.
 

@@ -1,0 +1,5 @@
+import erebus_wrapper.erebus.builder
+import erebus_eventing
+import mythic_container
+
+mythic_container.mythic_service.start_and_run_forever()

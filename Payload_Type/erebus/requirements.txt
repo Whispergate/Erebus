@@ -19,3 +19,5 @@ xlsxwriter
 Pillow
 cairosvg
 qrcode[pil]
+httpx
+pyyaml

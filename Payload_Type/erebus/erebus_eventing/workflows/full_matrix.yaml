@@ -1,0 +1,38 @@
+# NOTE: editing this workflow in the Mythic Eventing UI or restarting the container
+# re-registers the workflow definition - Mythic stores workflow definitions in its DB.
+name: "Erebus Full Delivery Matrix"
+description: "Build every trigger x container variant of a given payload into one master erebus_all_configs.zip for delivery-mechanism validation"
+trigger: manual
+trigger_data: {}
+keywords:
+    - erebus
+    - matrix
+    - validation
+run_as: bot
+environment:
+    PAYLOAD_UUID: ''
+    FORMATS: '[{"preset":"full_matrix"}]'
+    OVERRIDES: '{}'
+    TAG_ARTIFACTS: 'true'
+    TIMEOUT: '1800'
+steps:
+    - name: wrap_payload
+      description: Wrap the given payload into the full delivery matrix (every trigger x container variant, one master zip)
+      action: custom_function
+      action_data:
+          container_name: erebus_eventing
+          function_name: wrap_payload
+      inputs:
+          payload_uuid: env.PAYLOAD_UUID
+          formats: env.FORMATS
+          overrides: env.OVERRIDES
+          tag_artifacts: env.TAG_ARTIFACTS
+          timeout: env.TIMEOUT
+          mythic_api_token:
+              type: mythic.apitoken
+              scopes:
+                  - payload.read
+                  - payload.write
+                  - file.read
+                  - tag.read
+                  - tag.write

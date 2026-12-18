@@ -1,0 +1,38 @@
+# NOTE: editing this workflow in the Mythic Eventing UI or restarting the container
+# re-registers the workflow definition - Mythic stores workflow definitions in its DB.
+name: "Erebus Phishing Kit"
+description: "Build a given payload into the HTML-smuggling IA artifact plus redirector configs, a decoy document, and the phishing page kit"
+trigger: manual
+trigger_data: {}
+keywords:
+    - erebus
+    - phishing
+    - kit
+run_as: bot
+environment:
+    PAYLOAD_UUID: ''
+    FORMATS: '[{"preset":"phishing_kit"}]'
+    OVERRIDES: '{}'
+    TAG_ARTIFACTS: 'true'
+    TIMEOUT: '900'
+steps:
+    - name: wrap_payload
+      description: Wrap the given payload into the phishing kit (IA artifact + redirector configs + decoy document + phishing page)
+      action: custom_function
+      action_data:
+          container_name: erebus_eventing
+          function_name: wrap_payload
+      inputs:
+          payload_uuid: env.PAYLOAD_UUID
+          formats: env.FORMATS
+          overrides: env.OVERRIDES
+          tag_artifacts: env.TAG_ARTIFACTS
+          timeout: env.TIMEOUT
+          mythic_api_token:
+              type: mythic.apitoken
+              scopes:
+                  - payload.read
+                  - payload.write
+                  - file.read
+                  - tag.read
+                  - tag.write

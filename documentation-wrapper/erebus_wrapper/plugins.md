@@ -24,7 +24,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ## Trigger plugins
 
-> **0.0 Target OS selection** - The `0.0 Target OS` BuildParameter (top of the parameter list) gates which trigger set is visible. Setting it to `Windows` shows the Windows triggers below and hides the Linux/macOS ones. `Linux` shows Bash and Desktop (plus HTML/QR). `macOS` shows Command, AppleScript, PKG, AppBundle, AppBundle-AdHoc, and DMG (plus HTML/QR). Windows-specific sub-parameters (`0.9a Trigger Binary`, `0.9b Trigger Command`, etc.) are also hidden when a non-Windows OS is selected.
+> **OS selection (Mythic v4 native)** - The operating system is chosen in the payload creation dialog, not via a build parameter. Windows payloads show the Windows triggers below, Linux payloads show Bash and Desktop (plus HTML/QR), and macOS payloads show Command, AppleScript, PKG, AppBundle, AppBundle-AdHoc, and DMG (plus HTML/QR). Per-parameter `supported_os` gating hides Windows-, Linux-, and macOS-specific sub-parameters (`0.9a Trigger Binary`, `0.9b Trigger Command`, etc.) for other operating systems.
 
 ### LNK
 
@@ -255,7 +255,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### Bash (Linux / macOS)
 
-*Bash script (`.sh`) trigger that backgrounds the payload via `nohup` and optionally opens a decoy file. Available when `0.0 Target OS = Linux` or `0.0 Target OS = macOS`.*
+*Bash script (`.sh`) trigger that backgrounds the payload via `nohup` and optionally opens a decoy file. Available for Linux and macOS payloads.*
 
 - **Module:** [plugin_trigger_bash.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_bash.py)
 - **Consumes:** `0.9-L Linux Trigger Type = Bash` (Linux) or `0.9-M macOS Trigger Type = Bash` (macOS), `0.9a Trigger Binary`, `0.9b Trigger Command`, `0.13 Decoy File`
@@ -267,7 +267,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### Desktop (Linux)
 
-*XDG `.desktop` application launcher that executes the payload when double-clicked in a graphical file manager (Nautilus, Dolphin, Thunar, etc.). Available when `0.0 Target OS = Linux`.*
+*XDG `.desktop` application launcher that executes the payload when double-clicked in a graphical file manager (Nautilus, Dolphin, Thunar, etc.). Available for Linux payloads.*
 
 - **Module:** [plugin_trigger_desktop.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_desktop.py)
 - **Consumes:** `0.9-L Linux Trigger Type = Desktop`, `0.9a Trigger Binary`, `0.9b Trigger Command`
@@ -280,7 +280,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### Command (macOS)
 
-*macOS `.command` file that Terminal.app executes when double-clicked in Finder. Backgrounds the payload via `nohup` then closes the Terminal window via `osascript`. Available when `0.0 Target OS = macOS`.*
+*macOS `.command` file that Terminal.app executes when double-clicked in Finder. Backgrounds the payload via `nohup` then closes the Terminal window via `osascript`. Available for macOS payloads.*
 
 - **Module:** [plugin_trigger_command.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_command.py)
 - **Consumes:** `0.9-M macOS Trigger Type = Command`, `0.9a Trigger Binary`, `0.9b Trigger Command`, `0.13 Decoy File`
@@ -294,7 +294,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### AppleScript (macOS)
 
-*AppleScript (`.scpt`) trigger executed via `osascript`. Uses `do shell script` to run the payload hidden with no Terminal window. Available when `0.0 Target OS = macOS`.*
+*AppleScript (`.scpt`) trigger executed via `osascript`. Uses `do shell script` to run the payload hidden with no Terminal window. Available for macOS payloads.*
 
 - **Module:** [plugin_trigger_applescript.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_applescript.py)
 - **Consumes:** `0.9-M macOS Trigger Type = AppleScript`, `0.9a Trigger Binary`, `0.9b Trigger Command`, `0.13 Decoy File`
@@ -307,7 +307,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### PKG (macOS)
 
-*macOS PKG installer that executes the payload via a `postinstall` bash script running as root inside Installer.app. Available when `0.0 Target OS = macOS`.*
+*macOS PKG installer that executes the payload via a `postinstall` bash script running as root inside Installer.app. Available for macOS payloads.*
 
 - **Module:** [plugin_trigger_pkg.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_pkg.py)
 - **Consumes:** `0.9-M macOS Trigger Type = PKG`
@@ -321,7 +321,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### AppBundle (macOS)
 
-*macOS `.app` bundle that executes the payload on Finder double-click without a Terminal window. The bundle contains an Info.plist, a `zsh` launcher script in `Contents/MacOS/`, and the payload in `Contents/Resources/`. Available when `0.0 Target OS = macOS`.*
+*macOS `.app` bundle that executes the payload on Finder double-click without a Terminal window. The bundle contains an Info.plist, a `zsh` launcher script in `Contents/MacOS/`, and the payload in `Contents/Resources/`. Available for macOS payloads.*
 
 - **Module:** [plugin_trigger_appbundle.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_appbundle.py)
 - **Consumes:** `0.9-M macOS Trigger Type = AppBundle`, `0.13 Decoy File`
@@ -335,7 +335,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### AppBundle-AdHoc (macOS)
 
-*macOS `.app` bundle identical to AppBundle but with an ad-hoc code signature applied via `codesign --force --sign -`. Suppresses the "app is damaged and can't be opened" Gatekeeper error on macOS 13+ without requiring an Apple Developer certificate. Available when `0.0 Target OS = macOS`.*
+*macOS `.app` bundle identical to AppBundle but with an ad-hoc code signature applied via `codesign --force --sign -`. Suppresses the "app is damaged and can't be opened" Gatekeeper error on macOS 13+ without requiring an Apple Developer certificate. Available for macOS payloads.*
 
 - **Module:** [plugin_trigger_appbundle.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_appbundle.py)
 - **Consumes:** `0.9-M macOS Trigger Type = AppBundle-AdHoc`, `0.13 Decoy File`
@@ -348,7 +348,7 @@ This page is the **operator-facing catalog**: what ships, what each plugin does,
 
 ### DMG (macOS)
 
-*UDZO-compressed macOS disk image containing an inner `.app` bundle. Mounts in Finder on double-click; the victim sees the `.app` (and an optional Applications alias for a drag-to-install lure) inside the mounted volume. Available when `0.0 Target OS = macOS`.*
+*UDZO-compressed macOS disk image containing an inner `.app` bundle. Mounts in Finder on double-click; the victim sees the `.app` (and an optional Applications alias for a drag-to-install lure) inside the mounted volume. Available for macOS payloads.*
 
 - **Module:** [plugin_trigger_dmg.py](Payload_Type/erebus_wrapper/erebus_wrapper/erebus/modules/plugin_trigger_dmg.py)
 - **Consumes:** `0.9-M macOS Trigger Type = DMG`, `0.13 Decoy File`
