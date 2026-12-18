@@ -1,7 +1,7 @@
 # NOTE: editing this workflow in the Mythic Eventing UI or restarting the container
 # re-registers the workflow definition - Mythic stores workflow definitions in its DB.
 name: "Erebus Daedalus Loader Manual Wrap"
-description: "Manually build and scan a Daedalus loader from a given payload, then wrap it into configured Erebus initial-access artifacts"
+description: "Consume an existing Daedalus loader build for a given payload if present, otherwise build and scan one on demand, then wrap it into configured Erebus initial-access artifacts"
 trigger: manual
 trigger_data: {}
 keywords:
@@ -16,6 +16,8 @@ environment:
     OVERRIDES: '{}'
     TAG_ARTIFACTS: 'true'
     TIMEOUT: '900'
+    DAEDALUS_REUSE_WAIT: '30'
+    DAEDALUS_ON_MISSING: 'build'
     DAEDALUS_CONTAINER: 'daedalus'
     PROVIDER: 'jenkins'
     JOB: ''
@@ -34,7 +36,7 @@ environment:
     SCAN_THRESHOLD: 'none'
 steps:
     - name: daedalus_ia_pipeline
-      description: Build and scan a Daedalus loader from the given payload, then wrap it into configured Erebus initial-access artifacts
+      description: Consume an existing Daedalus loader build for the given payload when present, otherwise build and scan one on demand, then wrap it into configured Erebus initial-access artifacts
       action: custom_function
       action_data:
           container_name: erebus_eventing
@@ -45,6 +47,8 @@ steps:
           overrides: env.OVERRIDES
           tag_artifacts: env.TAG_ARTIFACTS
           timeout: env.TIMEOUT
+          reuse_wait: env.DAEDALUS_REUSE_WAIT
+          on_missing: env.DAEDALUS_ON_MISSING
           daedalus_container: env.DAEDALUS_CONTAINER
           provider: env.PROVIDER
           job: env.JOB

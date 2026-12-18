@@ -245,6 +245,71 @@ async def _query_latest_tag(
     return rows[0] if rows else None
 
 
+# Consume-first reuse poll (v2): Daedalus' own auto_build workflow tags the
+# source payload (source='daedalus') with data.artifact_file_id plus the
+# risk verdict fields; this poll waits for that tag.
+_ARTIFACT_POLL_START = 15.0
+_ARTIFACT_POLL_MAX = 60.0
+_ARTIFACT_POLL_BACKOFF = 1.5
+
+
+def _tag_data_dict(raw) -> dict:
+    """Tag ``data`` may arrive as a jsonb dict or a JSON string; return a dict."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+async def _wait_for_daedalus_artifact(
+    headers: dict,
+    payload_id: int,
+    wait_seconds: int,
+):
+    """Wait for Daedalus' own workflow to publish its loader artifact.
+
+    Polls the newest source='daedalus' tag on the payload (reusing
+    _query_latest_tag; no new GraphQL queries) until its data carries
+    artifact_file_id, sleeping 15s between checks with x1.5 backoff capped
+    at 60s. ``wait_seconds`` == 0 means a single immediate check; otherwise
+    the loop stops once the wait budget is exhausted.
+
+    Returns {'file_id': str or None, 'verdict': str or None,
+    'tag_data': dict or None}. The verdict comes from the same tag's
+    data.risk_level when present.
+    """
+    interval = _ARTIFACT_POLL_START
+    waited = 0.0
+    budget = max(int(wait_seconds or 0), 0)
+    while True:
+        tag_row = None
+        try:
+            tag_row = await _query_latest_tag(headers, payload_id, source="daedalus")
+        except Exception as exc:
+            logger.warning("_wait_for_daedalus_artifact tag query failed: %r", exc)
+        if tag_row:
+            tag_data = _tag_data_dict(tag_row.get("data"))
+            file_id = str(tag_data.get("artifact_file_id") or "").strip()
+            if file_id:
+                verdict = str(tag_data.get("risk_level") or "").strip().lower()
+                return {
+                    "file_id": file_id,
+                    "verdict": verdict or None,
+                    "tag_data": tag_data,
+                }
+        if waited >= budget:
+            return {"file_id": None, "verdict": None, "tag_data": None}
+        pause = min(interval, budget - waited)
+        await asyncio.sleep(pause)
+        waited += pause
+        interval = min(interval * _ARTIFACT_POLL_BACKOFF, _ARTIFACT_POLL_MAX)
+
+
 async def _create_payload(headers: dict, definition: dict):
     """createPayload with a JSON-string payloadDefinition.
 

@@ -1,7 +1,14 @@
 # NOTE: editing this workflow in the Mythic Eventing UI or restarting the container
 # re-registers the workflow definition - Mythic stores workflow definitions in its DB.
+# DEPENDENCY: this workflow is gated behind Daedalus's own auto_build workflow. The
+# Daedalus container must be installed and its auto_build workflow enabled: it already
+# triggers on payload_build_finish and runs the Daedalus CI loader build, tagging the
+# source payload with the artifact file id and scan verdict. The artifact reaches the
+# payload tag only when Daedalus is configured with LITTERBOX_URL, since the Daedalus
+# scan phase is what tags data.artifact_file_id. This workflow consumes that artifact
+# instead of duplicating the CI build.
 name: "Erebus Daedalus Loader Auto Wrap"
-description: "Automatically build and scan a Daedalus loader from the fresh payload, then wrap it into configured Erebus initial-access artifacts"
+description: "Wait for the Daedalus auto_build workflow's loader artifact for the fresh payload, then wrap it into configured Erebus initial-access artifacts; skips when no Daedalus build is available"
 trigger: payload_build_finish
 trigger_data:
     payload_types: []
@@ -16,6 +23,8 @@ environment:
     OVERRIDES: '{}'
     TAG_ARTIFACTS: 'true'
     TIMEOUT: '900'
+    DAEDALUS_REUSE_WAIT: '900'
+    DAEDALUS_ON_MISSING: 'skip'
     DAEDALUS_CONTAINER: 'daedalus'
     PROVIDER: 'jenkins'
     JOB: ''
@@ -34,7 +43,7 @@ environment:
     SCAN_THRESHOLD: 'none'
 steps:
     - name: daedalus_ia_pipeline
-      description: Build and scan a Daedalus loader from the triggering payload, then wrap it into configured Erebus initial-access artifacts
+      description: Consume the Daedalus auto_build workflow's loader artifact for the triggering payload, then wrap it into configured Erebus initial-access artifacts; gated no-op when no Daedalus build exists
       action: custom_function
       action_data:
           container_name: erebus_eventing
@@ -45,6 +54,8 @@ steps:
           overrides: env.OVERRIDES
           tag_artifacts: env.TAG_ARTIFACTS
           timeout: env.TIMEOUT
+          reuse_wait: env.DAEDALUS_REUSE_WAIT
+          on_missing: env.DAEDALUS_ON_MISSING
           daedalus_container: env.DAEDALUS_CONTAINER
           provider: env.PROVIDER
           job: env.JOB

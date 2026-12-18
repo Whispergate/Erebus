@@ -64,6 +64,8 @@ _INPUT_TO_ENV = {
     "artifact_name": "ARTIFACT_NAME",
     "daedalus_timeout": "DAEDALUS_TIMEOUT",
     "scan_threshold": "SCAN_THRESHOLD",
+    "reuse_wait": "DAEDALUS_REUSE_WAIT",
+    "on_missing": "DAEDALUS_ON_MISSING",
 }
 
 _TOKEN_SCOPES_HINT = (
@@ -227,6 +229,31 @@ def _parse_daedalus_timeout(raw) -> int:
     except (ValueError, TypeError):
         return _DEFAULT_DAEDALUS_TIMEOUT
     return timeout if timeout > 0 else _DEFAULT_DAEDALUS_TIMEOUT
+
+
+# Consume-first (v2): seconds to wait for Daedalus' own artifact tag before
+# falling back to skip/build. 0 (the default) means a single immediate check.
+_DEFAULT_REUSE_WAIT = 0
+# Consume-first (v2): what to do when no reusable Daedalus artifact shows up
+# inside the wait budget. 'skip' returns success without any createPayload;
+# 'build' runs the v1 inline build_and_scan flow.
+_ON_MISSING_CHOICES = ("skip", "build")
+_DEFAULT_ON_MISSING = "skip"
+
+
+def _parse_reuse_wait(raw) -> int:
+    """Seconds to wait for the Daedalus artifact tag (env DAEDALUS_REUSE_WAIT).
+
+    Default 0 (a single immediate check); negative/garbage values fall back
+    to 0.
+    """
+    if raw in (None, ""):
+        return _DEFAULT_REUSE_WAIT
+    try:
+        val = int(str(raw).strip())
+    except (ValueError, TypeError):
+        return _DEFAULT_REUSE_WAIT
+    return val if val >= 0 else _DEFAULT_REUSE_WAIT
 
 
 def _coerce_dict(raw) -> dict:
@@ -573,10 +600,13 @@ _LITTERBOX_VERDICT_RE = re.compile(
 async def daedalus_ia_pipeline(
     msg: NewCustomEventingMessage,
 ) -> NewCustomEventingMessageResponse:
-    """Build a loader via Daedalus ``build_and_scan`` from the shellcode
-    payload, gate the wrap on the LitterBox verdict (SCAN_THRESHOLD), then
-    wrap the provided loader into the configured Erebus initial-access
-    formats via the erebus_wrapper payload type.
+    """Wrap a shellcode payload into Erebus initial-access formats using a
+    Daedalus loader. Consume-first (v2): wait for and reuse the loader
+    artifact Daedalus' own auto_build workflow already produced (its
+    source='daedalus' tag carries artifact_file_id plus the risk verdict),
+    gate the wrap on the verdict (SCAN_THRESHOLD), and only build the loader
+    inline via ``build_and_scan`` when the operator explicitly allows it
+    (on_missing='build').
     """
     try:
         try:
@@ -632,70 +662,135 @@ async def daedalus_ia_pipeline(
         inner_int_id = inner.get("id")
 
         # ------------------------------------------------------------------
-        # Invoke Daedalus build_and_scan (eventingInvokeCustomFunction
-        # pattern; the step token is passed through via the inputs'
-        # mythic_api_token key, exactly like Daedalus' own Sphinx invoke).
+        # CONSUME-FIRST (v2): Daedalus' own container ships an auto_build
+        # workflow that already triggers on payload_build_finish, runs its
+        # build_and_scan and tags the source payload (source='daedalus';
+        # the scan-phase tag data carries artifact_file_id AND the risk
+        # verdict fields). Wait for that artifact and reuse it; only build
+        # inline when the operator explicitly allows it (on_missing).
         # ------------------------------------------------------------------
-        invoke_inputs = {
-            "payload_uuid": payload_uuid,
-            "mythic_api_token": token,
-            "timeout": daedalus_timeout,
-        }
-        forwarded = []
-        for key in _DAEDALUS_CONFIG_KEYS:
-            val = inputs.get(key)
-            if val not in (None, ""):
-                invoke_inputs[key] = val
-                forwarded.append(key)
-        if forwarded:
-            logger.info("Forwarded daedalus config inputs: %s", forwarded)
-
-        logger.info(
-            "daedalus_ia_pipeline: invoking %s/%s for %s (timeout=%ss)",
-            daedalus_container, _DAEDALUS_FUNCTION, payload_uuid, daedalus_timeout,
-        )
-        result = await mythic_client._invoke_custom_function(
-            headers, daedalus_container, _DAEDALUS_FUNCTION, invoke_inputs
-        )
-        status = str(result.get("status") or "")
-        output = str(result.get("output") or "")
-        error = str(result.get("error") or "")
-        if status != "success":
+        reuse_wait = _parse_reuse_wait(inputs.get("reuse_wait"))
+        on_missing_raw = inputs.get("on_missing")
+        on_missing = str(on_missing_raw or "").strip().lower() or _DEFAULT_ON_MISSING
+        if on_missing not in _ON_MISSING_CHOICES:
             return _resp(
                 False,
-                f"Daedalus {daedalus_container!r}/{_DAEDALUS_FUNCTION} did not "
-                f"succeed (status={status!r}): {error or output or 'no error output'}",
+                f"Invalid on_missing value {on_missing_raw!r}: must be 'skip' "
+                "or 'build' (input on_missing, env DAEDALUS_ON_MISSING).",
             )
 
-        # ------------------------------------------------------------------
-        # Parse the loader artifact file_id and the LitterBox verdict out
-        # of the output string; fall back to the newest 'daedalus'-sourced
-        # tag on the inner payload when the output carries no file_id.
-        # ------------------------------------------------------------------
-        file_match = _FILE_ID_RE.search(output)
-        loader_file_id = file_match.group(1) if file_match else ""
-        verdict_match = _LITTERBOX_VERDICT_RE.search(output)
-        verdict = verdict_match.group(1).lower() if verdict_match else ""
+        loader_file_id = ""
+        verdict = ""
+        loader_source = ""  # 'reused' (Daedalus' own build) or 'built' (inline)
+        reuse_waited_s = 0.0
 
-        if not loader_file_id and inner_int_id:
-            tag_row = await mythic_client._query_latest_tag(
-                headers, inner_int_id, source="daedalus"
+        if inner_int_id:
+            reuse_started = time.monotonic()
+            artifact = await mythic_client._wait_for_daedalus_artifact(
+                headers, inner_int_id, reuse_wait
             )
-            tag_data = _coerce_dict((tag_row or {}).get("data"))
-            fallback_id = str(tag_data.get("artifact_file_id") or "").strip()
-            if fallback_id:
-                loader_file_id = fallback_id
+            reuse_waited_s = round(time.monotonic() - reuse_started, 1)
+            if artifact.get("file_id"):
+                loader_file_id = str(artifact["file_id"])
+                verdict = str(artifact.get("verdict") or "")
+                loader_source = "reused"
                 logger.info(
-                    "Loader file_id via daedalus tag fallback: %s", loader_file_id
+                    "daedalus_ia_pipeline: reusing Daedalus artifact %s for "
+                    "%s (verdict=%r, waited %ss)",
+                    loader_file_id, payload_uuid, verdict, reuse_waited_s,
                 )
 
-        if not loader_file_id:
-            return _resp(
-                False,
-                "Daedalus build_and_scan succeeded but no loader file_id could "
-                "be resolved (neither parsed from the output nor found on a "
-                "'daedalus' tag of the inner payload). Raw output:\n" + output,
+        if not loader_file_id and on_missing == "skip":
+            logger.info(
+                "daedalus_ia_pipeline: no Daedalus artifact for %s after %ss "
+                "wait budget; on_missing=skip (no build invoked)",
+                payload_uuid, reuse_wait,
             )
+            return _resp(
+                True,
+                f"No Daedalus artifact available for payload {payload_uuid} "
+                f"after the {reuse_wait}s wait budget (no source='daedalus' "
+                "tag carrying artifact_file_id). Skipping the wrap - no "
+                "createPayload was issued. Re-run the manual wrap later once "
+                "Daedalus' own auto_build workflow has tagged its loader, or "
+                "set DAEDALUS_ON_MISSING=build to build the loader inline.",
+            )
+
+        if not loader_file_id:
+            # on_missing == 'build': the v1 inline flow, invoked on demand.
+
+            # --------------------------------------------------------------
+            # Invoke Daedalus build_and_scan (eventingInvokeCustomFunction
+            # pattern; the step token is passed through via the inputs'
+            # mythic_api_token key, exactly like Daedalus' own Sphinx
+            # invoke).
+            # --------------------------------------------------------------
+            invoke_inputs = {
+                "payload_uuid": payload_uuid,
+                "mythic_api_token": token,
+                "timeout": daedalus_timeout,
+            }
+            forwarded = []
+            for key in _DAEDALUS_CONFIG_KEYS:
+                val = inputs.get(key)
+                if val not in (None, ""):
+                    invoke_inputs[key] = val
+                    forwarded.append(key)
+            if forwarded:
+                logger.info("Forwarded daedalus config inputs: %s", forwarded)
+
+            logger.info(
+                "daedalus_ia_pipeline: invoking %s/%s for %s (timeout=%ss)",
+                daedalus_container, _DAEDALUS_FUNCTION, payload_uuid,
+                daedalus_timeout,
+            )
+            result = await mythic_client._invoke_custom_function(
+                headers, daedalus_container, _DAEDALUS_FUNCTION, invoke_inputs
+            )
+            status = str(result.get("status") or "")
+            output = str(result.get("output") or "")
+            error = str(result.get("error") or "")
+            if status != "success":
+                return _resp(
+                    False,
+                    f"Daedalus {daedalus_container!r}/{_DAEDALUS_FUNCTION} did "
+                    f"not succeed (status={status!r}): "
+                    f"{error or output or 'no error output'}",
+                )
+            loader_source = "built"
+
+            # --------------------------------------------------------------
+            # Parse the loader artifact file_id and the LitterBox verdict
+            # out of the output string; fall back to the newest
+            # 'daedalus'-sourced tag on the inner payload when the output
+            # carries no file_id.
+            # --------------------------------------------------------------
+            file_match = _FILE_ID_RE.search(output)
+            loader_file_id = file_match.group(1) if file_match else ""
+            verdict_match = _LITTERBOX_VERDICT_RE.search(output)
+            verdict = verdict_match.group(1).lower() if verdict_match else ""
+
+            if not loader_file_id and inner_int_id:
+                tag_row = await mythic_client._query_latest_tag(
+                    headers, inner_int_id, source="daedalus"
+                )
+                tag_data = _coerce_dict((tag_row or {}).get("data"))
+                fallback_id = str(tag_data.get("artifact_file_id") or "").strip()
+                if fallback_id:
+                    loader_file_id = fallback_id
+                    logger.info(
+                        "Loader file_id via daedalus tag fallback: %s",
+                        loader_file_id,
+                    )
+
+            if not loader_file_id:
+                return _resp(
+                    False,
+                    "Daedalus build_and_scan succeeded but no loader file_id "
+                    "could be resolved (neither parsed from the output nor "
+                    "found on a 'daedalus' tag of the inner payload). Raw "
+                    "output:\n" + output,
+                )
 
         # ------------------------------------------------------------------
         # SCAN THRESHOLD GATE: never wrap a hot loader. rank low<medium<
@@ -722,10 +817,17 @@ async def daedalus_ia_pipeline(
         tag_artifacts = _truthy(inputs.get("tag_artifacts"))
         timeout = _parse_timeout(inputs.get("timeout"))
 
-        lines = [
-            f"Daedalus {_DAEDALUS_FUNCTION}: success (container={daedalus_container!r})",
-            f"Loader file_id: {loader_file_id}",
-        ]
+        if loader_source == "reused":
+            source_line = f"Loader source: reused Daedalus build {loader_file_id}"
+            if reuse_wait > 0 and reuse_waited_s:
+                source_line += f" (waited {reuse_waited_s}s for the artifact tag)"
+            lines = [source_line]
+        else:
+            lines = [
+                f"Loader source: built via Daedalus {_DAEDALUS_FUNCTION} "
+                f"(container={daedalus_container!r})",
+                f"Loader file_id: {loader_file_id}",
+            ]
         if verdict:
             lines.append(f"LitterBox verdict: {verdict} risk")
         else:

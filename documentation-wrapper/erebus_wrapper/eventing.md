@@ -22,8 +22,8 @@ Both eventing workflows and the manual payload dialog share the same `erebus_wra
 |---|---|---|
 | `Erebus Auto IA Wrap` (`auto_wrap`) | `payload_build_finish` | Wraps every newly built payload into the formats in `FORMATS`. Wrapper payload types are skipped automatically (re-entrancy guard). |
 | `Erebus Manual IA Wrap` (`manual_wrap`) | `manual` | Same, for a payload UUID you supply in `PAYLOAD_UUID`. |
-| `Erebus Daedalus Loader Auto Wrap` (`daedalus_loader_wrap`) | `payload_build_finish` | Daedalus builds and scans a loader from the new payload, then Erebus packages that loader. |
-| `Erebus Daedalus Manual Wrap` (`daedalus_manual_wrap`) | `manual` | Same chain, on demand. |
+| `Erebus Daedalus Loader Auto Wrap` (`daedalus_loader_wrap`) | `payload_build_finish` | Waits for the Daedalus `auto_build` workflow's loader artifact for the new payload (polling its daedalus tag for `data.artifact_file_id`), then wraps that loader; skips cleanly when no Daedalus build exists. |
+| `Erebus Daedalus Manual Wrap` (`daedalus_manual_wrap`) | `manual` | Consumes an existing Daedalus build for a payload you pick if present, otherwise builds and scans one on demand. |
 | `Erebus Full Delivery Matrix` (`full_matrix`) | `manual` | One build with `0.0g Build All Configurations` enabled: every trigger and container variant in a single `erebus_all_configs.zip`. Validation pipeline for all delivery mechanisms at once. |
 | `Erebus Phishing Kit` (`phishing_kit`) | `manual` | One build producing the IA artefact plus the phishing page, redirector configs, and decoy document (params 7.x, 8.x, 9.x). |
 | `Erebus Scan-Gated Auto Wrap` (`scan_gated_wrap`) | `payload_build_finish` | Two steps: Sphinx scans the fresh payload through LitterBox, then `wrap_payload` runs with `scan_gate: true` and skips the wrap on a high or critical verdict. Requires Sphinx. |
@@ -44,7 +44,7 @@ Workflow behaviour is the environment block in the workflow YAML, editable from 
 
 ### Daedalus pipelines (`daedalus_loader_wrap`, `daedalus_manual_wrap`)
 
-All of the wrap keys above, plus the Daedalus build inputs. Empty values are not forwarded.
+All of the wrap keys above, plus the Daedalus build inputs and the consume-first reuse gate keys. Empty values are not forwarded.
 
 | Key | Maps to Daedalus input |
 |---|---|
@@ -54,6 +54,8 @@ All of the wrap keys above, plus the Daedalus build inputs. Empty values are not
 | `OBFUSCATION`, `PACKER_PRESET`, `PACKER_FLAGS`, `SIGNING_PROFILE`, `PE_SANITISE`, `TARGET_ARCH`, `ARTIFACT_NAME` | Loader build options. |
 | `DAEDALUS_TIMEOUT` | CI build poll timeout. |
 | `SCAN_THRESHOLD` | Abort the pipeline before wrapping if the LitterBox verdict reaches this level (`low`, `medium`, `high`, `critical`; `none` disables the gate). |
+| `DAEDALUS_REUSE_WAIT` | `reuse_wait`: seconds to poll the source payload's newest daedalus tag for `data.artifact_file_id` before invoking anything; `0` is a single immediate check (default `900` auto, `30` manual). |
+| `DAEDALUS_ON_MISSING` | `on_missing`: `skip` skips the wrap as a clean gated no-op when no Daedalus artifact exists (auto default); `build` falls back to invoking the Daedalus build_and_scan chain as before (manual default). |
 
 ### Presets
 
@@ -190,3 +192,5 @@ Loader-chain variation is entry-override territory, not preset territory: VM Loa
 - `scan_gated_wrap` fails open when no Sphinx tag exists yet: the wrap proceeds with a note. It only skips on an explicit high or critical verdict.
 - An unknown `container` or `outer_transport` value on a formats entry fails that entry only; the rest of the run continues.
 - OS selection is native v4: no preset sets a target OS parameter. The eventing path takes the OS from the inner payload via the createPayload payloadDefinition's `selected_os`, so a `linux_*` preset wrapping a Linux shellcode payload selects the Linux build automatically, `mac_*` MacOS, and the bare Windows presets Windows.
+- The Daedalus pipelines are consume-first (v2): Daedalus's own container ships an `auto_build` workflow that already triggers on `payload_build_finish` and runs its CI loader build, tagging the source payload with the artifact file id and scan verdict. `daedalus_loader_wrap` waits for that artifact (`DAEDALUS_REUSE_WAIT`) and wraps it, so the two containers compose with no duplicate CI build; when no Daedalus build is available it skips as a clean gated no-op (`DAEDALUS_ON_MISSING: skip`). `daedalus_manual_wrap` consumes an existing build when present and otherwise builds on demand (`DAEDALUS_ON_MISSING: build`).
+- The reuse gate depends on Daedalus's own tagging: `auto_build` tags `data.artifact_file_id` on the source payload only when Daedalus is configured with `LITTERBOX_URL` (its scan phase is what writes the tag). Daedalus's `auto_build` currently has no re-entrancy guard of its own and also fires on wrapper artifacts; the fix is `trigger_data.payload_types` on their side, which lives in the Daedalus repo and is not patched here.
