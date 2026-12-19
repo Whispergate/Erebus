@@ -497,13 +497,18 @@ def _load_workflow(paths, name):
 
 
 def _wrap_step(data, fname):
-    """Both daedalus workflows are two-step chains; the wrap is step 2."""
+    """Both daedalus workflows are gated chains: loop guard, build, wrap."""
     steps = data.get("steps") or []
-    assert len(steps) == 2, (
-        f"{fname}: expected the two-step build_and_scan + wrap chain, got "
+    assert len(steps) == 3, (
+        f"{fname}: expected the gated build_and_scan + wrap chain "
+        "(check_wrappable, build_and_scan, wrap_payload_ia), got "
         f"{len(steps)} step(s)"
     )
-    wrap = steps[1]
+    assert steps[0].get("action") == "conditional_check", (
+        f"{fname}: step 1 must be the conditional_check loop guard, got "
+        f"action {steps[0].get('action')!r}"
+    )
+    wrap = steps[2]
     assert wrap.get("name") == "wrap_payload_ia", (
         f"{fname}: step 2 must be the wrap step, got {wrap.get('name')!r}"
     )
@@ -606,6 +611,9 @@ def _load_eventing_with_stubs(paths):
     eventing_base.CustomFunctionDefinition = _KwStub
     eventing_base.NewCustomEventingMessage = _KwStub
     eventing_base.NewCustomEventingMessageResponse = _KwStub
+    eventing_base.ConditionalCheckDefinition = _KwStub
+    eventing_base.ConditionalCheckEventingMessage = _KwStub
+    eventing_base.ConditionalCheckEventingMessageResponse = _KwStub
 
     shared = types.ModuleType("mythic_container.SharedClasses")
     shared.ContainerOnStartMessage = _KwStub
@@ -701,6 +709,10 @@ def _install_client_fakes(ev, monkeypatch, *, artifact, invoke_output="",
     async def fake_latest_tag(headers, payload_id, *, source="",
                               tagtype_prefix=""):
         rec["latest_tag"].append((payload_id, source, tagtype_prefix))
+        # the fail-closed loop guard probes for our own artifact tag
+        # (source='erebus_eventing') - a clean payload has none
+        if source == "erebus_eventing":
+            return None
         return dict(tag_row) if tag_row else None
 
     async def fake_create(headers, definition):
@@ -911,7 +923,9 @@ def test_build_fallback_uses_daedalus_tag_when_output_has_no_file_id(
     resp = asyncio.run(
         ev.daedalus_ia_pipeline(_msg(**BASE_INPUTS, on_missing="build"))
     )
-    assert rec["latest_tag"] == [(INNER_ID, "daedalus", "")], (
+    assert rec["latest_tag"] == [
+        (INNER_ID, "erebus_eventing", ""), (INNER_ID, "daedalus", "")
+    ], (
         f"{EVENTING}: the fallback must query the newest source='daedalus' "
         f"tag on the inner payload, got {rec['latest_tag']!r}"
     )

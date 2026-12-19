@@ -17,8 +17,25 @@ environment:
     TAG_ARTIFACTS: 'true'
     TIMEOUT: '900'
 steps:
+    - name: check_wrappable
+      description: Loop guard - skip the wrap step when the triggering payload is a wrapper or an Erebus eventing artifact
+      action: conditional_check
+      action_data:
+          container_name: erebus_eventing
+          function_name: check_wrappable
+          steps:
+              - wrap_payload
+      inputs:
+          payload_uuid: env.uuid
+          mythic_api_token:
+              type: mythic.apitoken
+              scopes:
+                  - payload.read
+                  - tag.read
     - name: wrap_payload
       description: Wrap the triggering payload into configured Erebus initial-access artifacts
+      depends_on:
+          - check_wrappable
       action: custom_function
       action_data:
           container_name: erebus_eventing

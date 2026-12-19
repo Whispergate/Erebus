@@ -67,6 +67,17 @@ def test_steps_reference_erebus_eventing_wrap_payload(paths):
         data = _load(path)
         for step in _steps(data, fname):
             ad = step.get("action_data") or {}
+            if step.get("action") == "conditional_check":
+                # the loop-guard gate step: same container, gate function
+                assert ad.get("container_name") == "erebus_eventing", (
+                    f"{fname}: step {step.get('name')!r} action_data.container_name "
+                    f"must be 'erebus_eventing', got {ad.get('container_name')!r}"
+                )
+                assert ad.get("function_name") == "check_wrappable", (
+                    f"{fname}: step {step.get('name')!r} action_data.function_name "
+                    f"must be 'check_wrappable', got {ad.get('function_name')!r}"
+                )
+                continue
             assert ad.get("container_name") == "erebus_eventing", (
                 f"{fname}: step {step.get('name')!r} action_data.container_name "
                 f"must be 'erebus_eventing', got {ad.get('container_name')!r}"
@@ -109,11 +120,19 @@ def test_step_token_is_scoped_object_form(paths):
                 f"{fname}: step {step.get('name')!r} token scopes must be a "
                 f"list, got {scopes!r}"
             )
-            assert EXPECTED_SCOPES <= set(scopes), (
-                f"{fname}: step {step.get('name')!r} token scopes "
-                f"{sorted(set(scopes))} missing "
-                f"{sorted(EXPECTED_SCOPES - set(scopes))}"
-            )
+            if step.get("action") != "conditional_check":
+                assert EXPECTED_SCOPES <= set(scopes), (
+                    f"{fname}: step {step.get('name')!r} token scopes "
+                    f"{sorted(set(scopes))} missing "
+                    f"{sorted(EXPECTED_SCOPES - set(scopes))}"
+                )
+            else:
+                # the loop-guard gate only reads the payload and tags
+                assert set(scopes) == {"payload.read", "tag.read"}, (
+                    f"{fname}: gate step {step.get('name')!r} token scopes "
+                    f"must be exactly ['payload.read', 'tag.read'], got "
+                    f"{sorted(set(scopes))}"
+                )
 
 
 def test_env_formats_is_valid_json_of_known_presets(paths, presets_module):
@@ -190,7 +209,8 @@ def test_step_inputs_no_unresolved_templates(paths):
 
 def test_auto_wrap_input_references(paths):
     data = _load(paths.auto_wrap_yaml)
-    step = _steps(data, AUTO)[0]
+    steps = _steps(data, AUTO)
+    step = next(s for s in steps if s.get("action") == "custom_function")
     inputs = step.get("inputs") or {}
     assert inputs.get("payload_uuid") == "env.uuid", (
         f"{AUTO}: the auto-wrap step must source payload_uuid from env.uuid "
@@ -381,11 +401,29 @@ def test_daedalus_workflows_reference_daedalus_ia_pipeline(paths):
             f"{fname}: run_as must be 'bot', got {data.get('run_as')!r}"
         )
         steps = _steps(data, fname)
-        assert len(steps) == 2, (
-            f"{fname}: the daedalus chain must be two steps "
-            "(build_and_scan then the Erebus wrap), got {len(steps)}"
+        assert len(steps) == 3, (
+            f"{fname}: the daedalus chain must be three steps "
+            "(loop guard, build_and_scan, then the Erebus wrap), got "
+            f"{len(steps)}"
         )
-        build, wrap = steps
+        gate, build, wrap = steps
+        gad = gate.get("action_data") or {}
+        assert gate.get("action") == "conditional_check", (
+            f"{fname}: step 1 must be the conditional_check loop guard, got "
+            f"action {gate.get('action')!r}"
+        )
+        assert gad.get("container_name") == "erebus_eventing", (
+            f"{fname}: the gate must run in 'erebus_eventing', got "
+            f"{gad.get('container_name')!r}"
+        )
+        assert gad.get("function_name") == "check_wrappable", (
+            f"{fname}: the gate must call 'check_wrappable', got "
+            f"{gad.get('function_name')!r}"
+        )
+        assert gad.get("steps") == ["build_and_scan", "wrap_payload_ia"], (
+            f"{fname}: the gate must name the steps it can skip, got "
+            f"{gad.get('steps')!r}"
+        )
         bad = build.get("action_data") or {}
         assert build.get("name") == "build_and_scan", (
             f"{fname}: step 1 name must be 'build_and_scan', got "
@@ -409,9 +447,9 @@ def test_daedalus_workflows_reference_daedalus_ia_pipeline(paths):
             f"{fname}: step 2 name must be 'wrap_payload_ia', got "
             f"{wrap.get('name')!r}"
         )
-        assert wrap.get("depends_on") == ["build_and_scan"], (
-            f"{fname}: step 2 must depend on the build_and_scan step, got "
-            f"{wrap.get('depends_on')!r}"
+        assert wrap.get("depends_on") == ["check_wrappable", "build_and_scan"], (
+            f"{fname}: the wrap step must depend on the gate and the build "
+            f"step, got {wrap.get('depends_on')!r}"
         )
         assert wad.get("container_name") == "erebus_eventing", (
             f"{fname}: step 2 container must be 'erebus_eventing', got "
@@ -454,7 +492,7 @@ def test_daedalus_workflows_env_and_input_wiring(paths):
                 f"{fname}: manual trigger needs the operator-set PAYLOAD_UUID "
                 "env key"
             )
-        build, wrap = _steps(data, fname)
+        _, build, wrap = _steps(data, fname)
         build_inputs = build.get("inputs") or {}
         assert build_inputs.get("payload_uuid") == uuid_ref, (
             f"{fname}: build step payload_uuid must be {uuid_ref!r}, got "
@@ -545,14 +583,27 @@ def test_scan_gated_wrap_two_steps(paths):
         f"{data.get('trigger')!r}"
     )
     steps = _steps(data, SCAN_GATED)
-    assert len(steps) == 2, (
-        f"{SCAN_GATED}: expected the two-step scan-then-wrap pipeline, got "
-        f"{len(steps)} steps"
+    assert len(steps) == 3, (
+        f"{SCAN_GATED}: expected the gated scan-then-wrap pipeline "
+        "(loop guard + two steps), got {len(steps)} steps"
     )
-    scan, wrap = steps
-    # step 1: Sphinx LitterBox scan of the fresh payload
+    gate, scan, wrap = steps
+    gad = gate.get("action_data") or {}
+    assert gate.get("action") == "conditional_check", (
+        f"{SCAN_GATED}: step 1 must be the conditional_check loop guard, "
+        f"got action {gate.get('action')!r}"
+    )
+    assert gad.get("function_name") == "check_wrappable", (
+        f"{SCAN_GATED}: the gate must call 'check_wrappable', got "
+        f"{gad.get('function_name')!r}"
+    )
+    assert gad.get("steps") == ["scan_payload", "wrap_payload"], (
+        f"{SCAN_GATED}: the gate must name the steps it can skip, got "
+        f"{gad.get('steps')!r}"
+    )
+    # step 2: Sphinx LitterBox scan of the fresh payload
     assert scan.get("name") == "scan_payload", (
-        f"{SCAN_GATED}: step 1 must be named 'scan_payload', got "
+        f"{SCAN_GATED}: the scan step must be named 'scan_payload', got "
         f"{scan.get('name')!r}"
     )
     scan_ad = scan.get("action_data") or {}
@@ -564,30 +615,30 @@ def test_scan_gated_wrap_two_steps(paths):
         f"{SCAN_GATED}: step 1 must call the sphinx 'execute_script' "
         f"function, got {scan_ad.get('function_name')!r}"
     )
-    # step 2: the wrap depends on the scan and turns the gate on
+    # step 3: the wrap depends on the gate and the scan, gate input on
     assert wrap.get("name") == "wrap_payload", (
-        f"{SCAN_GATED}: step 2 must be named 'wrap_payload', got "
+        f"{SCAN_GATED}: the wrap step must be named 'wrap_payload', got "
         f"{wrap.get('name')!r}"
     )
-    assert wrap.get("depends_on") == ["scan_payload"], (
-        f"{SCAN_GATED}: step 2 must depend_on ['scan_payload'], got "
-        f"{wrap.get('depends_on')!r}"
+    assert wrap.get("depends_on") == ["check_wrappable", "scan_payload"], (
+        f"{SCAN_GATED}: the wrap step must depend on the gate and the scan, "
+        f"got {wrap.get('depends_on')!r}"
     )
     wrap_ad = wrap.get("action_data") or {}
     assert wrap_ad.get("container_name") == "erebus_eventing", (
-        f"{SCAN_GATED}: step 2 action_data.container_name must be "
+        f"{SCAN_GATED}: wrap action_data.container_name must be "
         f"'erebus_eventing', got {wrap_ad.get('container_name')!r}"
     )
     assert wrap_ad.get("function_name") == "wrap_payload", (
-        f"{SCAN_GATED}: step 2 action_data.function_name must be "
+        f"{SCAN_GATED}: wrap action_data.function_name must be "
         f"'wrap_payload', got {wrap_ad.get('function_name')!r}"
     )
-    gate = (wrap.get("inputs") or {}).get("scan_gate")
-    assert isinstance(gate, str) and gate.strip().lower() == "true", (
-        f"{SCAN_GATED}: step 2 must set the literal input scan_gate: 'true', "
-        f"got {gate!r}"
+    scan_gate = (wrap.get("inputs") or {}).get("scan_gate")
+    assert isinstance(scan_gate, str) and scan_gate.strip().lower() == "true", (
+        f"{SCAN_GATED}: the wrap step must set the literal input "
+        f"scan_gate: 'true', got {scan_gate!r}"
     )
-    assert not str(gate).startswith("env."), (
+    assert not str(scan_gate).startswith("env."), (
         f"{SCAN_GATED}: scan_gate must be a literal 'true', not an env.* "
         "reference"
     )

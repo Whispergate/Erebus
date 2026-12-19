@@ -45,11 +45,14 @@ def test_custom_function_is_wrap_payload(paths):
         f"{EVENTING}: CustomFunctionDefinition Name must be 'wrap_payload', "
         f"got {m.group(1)!r}"
     )
-    fn = re.search(r"Function[ \t]*=[ \t]*(\w+)", src)
-    assert fn, f"{EVENTING}: CustomFunctionDefinition has no Function= binding"
-    assert fn.group(1) == "wrap_payload", (
-        f"{EVENTING}: CustomFunctionDefinition must bind Function=wrap_payload, "
-        f"got {fn.group(1)!r}"
+    fn = re.search(
+        r"CustomFunctionDefinition\(\s*Name[ \t]*=[ \t]*['\"]wrap_payload['\"]"
+        r"[\s\S]*?Function[ \t]*=[ \t]*wrap_payload", src)
+    assert fn, (
+        f"{EVENTING}: CustomFunctionDefinition must bind Name=wrap_payload "
+        "to Function=wrap_payload (the conditional check's Function= "
+        "binding legitimately names check_wrappable and is not a custom "
+        "function)"
     )
     assert re.search(r"^async\s+def\s+wrap_payload\s*\(", src, re.M), (
         f"{EVENTING}: no 'async def wrap_payload(...)' function definition"
@@ -216,10 +219,24 @@ def test_daedalus_ia_pipeline_registered_second_after_wrap_payload(paths):
         f"'daedalus_ia_pipeline'] in that order (wrap_payload first keeps "
         f"v1 workflows stable), got {names!r}"
     )
-    fns = re.findall(r"Function[ \t]*=[ \t]*(\w+)", src)
-    assert fns[:2] == ["wrap_payload", "daedalus_ia_pipeline"], (
+    fns = re.findall(
+        r"CustomFunctionDefinition\(\s*Name[ \t]*=[ \t]*['\"]([^'\"]+)['\"]"
+        r"[\s\S]*?Function[ \t]*=[ \t]*(\w+)", src)
+    assert [n for n, _ in fns] == ["wrap_payload", "daedalus_ia_pipeline"], (
+        f"{EVENTING}: custom_functions must register exactly "
+        "['wrap_payload', 'daedalus_ia_pipeline'] in that order, got "
+        f"{[n for n, _ in fns]!r}"
+    )
+    assert [f for _, f in fns] == ["wrap_payload", "daedalus_ia_pipeline"], (
         f"{EVENTING}: Function= bindings must match the registration order, "
-        f"got {fns!r}"
+        f"got {[f for _, f in fns]!r}"
+    )
+    cond = re.findall(
+        r"ConditionalCheckDefinition\(\s*Name[ \t]*=[ \t]*['\"]([^'\"]+)['\"]",
+        src)
+    assert cond == ["check_wrappable"], (
+        f"{EVENTING}: conditional_checks must register the loop guard "
+        f"'check_wrappable', got {cond!r}"
     )
     assert re.search(r"^async\s+def\s+daedalus_ia_pipeline\s*\(", src, re.M), (
         f"{EVENTING}: daedalus_ia_pipeline must be an async function bound "
@@ -266,15 +283,30 @@ def test_scan_gate_input_on_wrap_payload(paths):
 def test_daedalus_reentrancy_guard_before_create(paths):
     src = _src(paths)
     body = _daedalus_body(src)
-    guard = re.search(
-        r"\.get\(\s*['\"]wrapper['\"]\s*\)[ \t]*is[ \t]*True", body
-    )
-    suffix = re.search(r"endswith\(\s*['\"]_wrapper['\"]\s*\)", body)
+    guard = re.search(r"_loop_guard_reason\s*\(", body)
     create = re.search(r"_create_payload", body)
-    assert guard and suffix, (
+    assert guard, (
         f"{EVENTING}: daedalus_ia_pipeline must keep the re-entrancy guard "
-        "(payloadtype.wrapper is True / name ends with '_wrapper')"
+        "by calling _loop_guard_reason (fail-closed helper)"
     )
+    # the helper carries the actual checks: wrapper flag, name suffix,
+    # explicit wrapper type, and the own-artifact tag breaker
+    h_start = src.find("async def _loop_guard_reason")
+    assert h_start != -1, (
+        f"{EVENTING}: no 'async def _loop_guard_reason' helper definition"
+    )
+    helper = src[h_start:src.find("async def ", h_start + 10)]
+    for pattern in (
+        r"\.get\(\s*['\"]wrapper['\"]\s*\)[ \t]*is[ \t]*True",
+        r"endswith\(\s*['\"]_wrapper['\"]\s*\)",
+        r"==\s*['\"]erebus_wrapper['\"]",
+        r"source=\s*['\"]erebus_eventing['\"]",
+        r"could not be resolved",
+    ):
+        assert re.search(pattern, helper), (
+            f"{EVENTING}: the _loop_guard_reason helper must contain "
+            f"{pattern!r} (fail-closed loop guard)"
+        )
     assert create and guard.start() < create.start(), (
         f"{EVENTING}: the daedalus_ia_pipeline re-entrancy guard must run "
         "before the first createPayload call, else the auto workflow loops "

@@ -15,6 +15,9 @@ import time
 from pathlib import Path
 
 from mythic_container.EventingBase import (
+    ConditionalCheckDefinition,
+    ConditionalCheckEventingMessage,
+    ConditionalCheckEventingMessageResponse,
     CustomFunctionDefinition,
     Eventing,
     NewCustomEventingMessage,
@@ -384,6 +387,48 @@ def _resolve_entry(entry: dict, global_overrides: dict):
 # Custom function: wrap_payload
 # ---------------------------------------------------------------------------
 
+async def _loop_guard_reason(headers: dict, payload_uuid: str, inner: dict):
+    """Return a skip reason when this payload must never be wrapped, else None.
+
+    Fail-closed by design. payload_build_finish fires for every artifact
+    these workflows create, so any fail-open path here is an infinite
+    loop: wrapper payloads get re-wrapped, the re-wrap produces another
+    payload, and the cycle never ends. Refuses on: a wrapper payload type
+    (flag or name), an unresolvable payload type, or a payload already
+    tagged as one of our own artifacts (tag source 'erebus_eventing',
+    the belt-and-braces breaker that holds even if the payloadtype schema
+    drifts).
+    """
+    ptype = inner.get("payloadtype") or {}
+    ptype_name = str(ptype.get("name") or "").strip()
+    if ptype.get("wrapper") is True:
+        return (
+            f"payload type {ptype_name or '(unknown)'} is a wrapper "
+            "(re-entrancy guard)"
+        )
+    if ptype_name.endswith("_wrapper") or ptype_name == "erebus_wrapper":
+        return f"payload type {ptype_name!r} is a wrapper (re-entrancy guard)"
+    if not ptype_name:
+        return (
+            "payload type could not be resolved - refusing "
+            "(fail-closed re-entrancy guard)"
+        )
+    inner_int_id = inner.get("id")
+    if inner_int_id:
+        try:
+            own = await mythic_client._query_latest_tag(
+                headers, inner_int_id, source="erebus_eventing"
+            )
+        except Exception:
+            own = None
+        if own:
+            return (
+                "payload is already an Erebus eventing artifact "
+                "(tag source=erebus_eventing)"
+            )
+    return None
+
+
 async def wrap_payload(msg: NewCustomEventingMessage) -> NewCustomEventingMessageResponse:
     try:
         try:
@@ -425,14 +470,9 @@ async def wrap_payload(msg: NewCustomEventingMessage) -> NewCustomEventingMessag
         if inner is None:
             return _resp(False, f"Payload {payload_uuid!r} not found in Mythic")
 
-        ptype = inner.get("payloadtype") or {}
-        ptype_name = str(ptype.get("name") or "")
-        if ptype.get("wrapper") is True or ptype_name.endswith("_wrapper"):
-            return _resp(
-                True,
-                f"Skipping wrap of {payload_uuid}: payload type "
-                f"{ptype_name!r} is a wrapper (re-entrancy guard).",
-            )
+        reason = await _loop_guard_reason(headers, payload_uuid, inner)
+        if reason:
+            return _resp(True, f"Skipping wrap of {payload_uuid}: {reason}.")
 
         inner_os = str(inner.get("os") or "Windows")
         inner_int_id = inner.get("id")
@@ -649,13 +689,11 @@ async def daedalus_ia_pipeline(
         if inner is None:
             return _resp(False, f"Payload {payload_uuid!r} not found in Mythic")
 
-        ptype = inner.get("payloadtype") or {}
-        ptype_name = str(ptype.get("name") or "")
-        if ptype.get("wrapper") is True or ptype_name.endswith("_wrapper"):
+        reason = await _loop_guard_reason(headers, payload_uuid, inner)
+        if reason:
             return _resp(
                 True,
-                f"Skipping daedalus_ia_pipeline for {payload_uuid}: payload "
-                f"type {ptype_name!r} is a wrapper (re-entrancy guard).",
+                f"Skipping daedalus_ia_pipeline for {payload_uuid}: {reason}.",
             )
 
         inner_os = str(inner.get("os") or "Windows")
@@ -977,9 +1015,83 @@ async def _register_workflows(api_token: str) -> None:
 # Eventing class
 # ---------------------------------------------------------------------------
 
+async def check_wrappable(
+    msg: ConditionalCheckEventingMessage,
+) -> ConditionalCheckEventingMessageResponse:
+    """Conditional gate for the auto workflows: skip the downstream steps
+    (including the Daedalus build_and_scan step, which has no guard of its
+    own) when the triggering payload is a wrapper artifact, already one of
+    our artifacts, or cannot be resolved. Fail-closed in every path: an
+    error here skips the steps rather than letting a wrapper artifact
+    recurse the chain."""
+    try:
+        raw_inputs = getattr(msg, "Inputs", None) or getattr(msg, "inputs", None) or {}
+        inputs = dict(raw_inputs)
+        token = inputs.get("mythic_api_token") or ""
+        if isinstance(token, dict):
+            return ConditionalCheckEventingMessageResponse(
+                Success=True,
+                SkipStep=True,
+                StdErr="check_wrappable: step token mint failed (dict, not string)",
+                StdOut="check_wrappable: token unusable - skipping downstream steps",
+            )
+        payload_uuid = str(inputs.get("payload_uuid") or "").strip()
+        if not token or not payload_uuid:
+            return ConditionalCheckEventingMessageResponse(
+                Success=True,
+                SkipStep=True,
+                StdOut=(
+                    "check_wrappable: missing payload_uuid or "
+                    "mythic_api_token - skipping downstream steps (fail-closed)"
+                ),
+            )
+        headers = {"Authorization": f"Bearer {token}"}
+        inner = await mythic_client._query_payload(headers, payload_uuid)
+        if inner is None:
+            return ConditionalCheckEventingMessageResponse(
+                Success=True,
+                SkipStep=True,
+                StdOut=(
+                    f"check_wrappable: payload {payload_uuid} not found - "
+                    "skipping downstream steps (fail-closed)"
+                ),
+            )
+        reason = await _loop_guard_reason(headers, payload_uuid, inner)
+        if reason:
+            return ConditionalCheckEventingMessageResponse(
+                Success=True,
+                SkipStep=True,
+                StdOut=f"check_wrappable: {reason} - skipping downstream steps",
+            )
+        return ConditionalCheckEventingMessageResponse(
+            Success=True,
+            SkipStep=False,
+            StdOut=f"check_wrappable: {payload_uuid} is wrappable",
+        )
+    except Exception as exc:
+        logger.exception("check_wrappable failed")
+        return ConditionalCheckEventingMessageResponse(
+            Success=True,
+            SkipStep=True,
+            StdErr=str(exc),
+            StdOut="check_wrappable errored - skipping downstream steps (fail-closed)",
+        )
+
+
 class ErebusEventing(Eventing):
     name = "erebus_eventing"
     description = "Automatically wrap built payloads into configurable initial-access artifacts"
+    conditional_checks = [
+        ConditionalCheckDefinition(
+            Name="check_wrappable",
+            Description=(
+                "Loop guard for the auto workflows: skip downstream steps "
+                "when the triggering payload is a wrapper artifact, already "
+                "an Erebus eventing artifact, or unresolvable"
+            ),
+            Function=check_wrappable,
+        ),
+    ]
     custom_functions = [
         CustomFunctionDefinition(
             Name="wrap_payload",

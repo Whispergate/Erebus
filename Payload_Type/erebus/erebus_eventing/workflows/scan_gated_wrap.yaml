@@ -19,10 +19,28 @@ environment:
     OVERRIDES: '{}'
     TAG_ARTIFACTS: 'true'
 steps:
-    # Sphinx must be installed in the Mythic instance for step 1 to resolve;
-    # the scan_payload call fails loudly otherwise.
+    # Sphinx must be installed in the Mythic instance for the scan step to
+    # resolve; the scan_payload call fails loudly otherwise.
+    - name: check_wrappable
+      description: Loop guard - skip the scan and wrap steps when the triggering payload is a wrapper or an Erebus eventing artifact
+      action: conditional_check
+      action_data:
+          container_name: erebus_eventing
+          function_name: check_wrappable
+          steps:
+              - scan_payload
+              - wrap_payload
+      inputs:
+          payload_uuid: env.uuid
+          mythic_api_token:
+              type: mythic.apitoken
+              scopes:
+                  - payload.read
+                  - tag.read
     - name: scan_payload
       description: LitterBox-scan the freshly built payload through the Sphinx container
+      depends_on:
+          - check_wrappable
       action: custom_function
       action_data:
           container_name: sphinx
@@ -43,6 +61,7 @@ steps:
     - name: wrap_payload
       description: Wrap the payload only if the Sphinx verdict is not high or critical (skip = clean gate failure)
       depends_on:
+          - check_wrappable
           - scan_payload
       action: custom_function
       action_data:

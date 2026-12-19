@@ -46,8 +46,26 @@ environment:
     DAEDALUS_ON_MISSING: skip
 run_as: bot
 steps:
+    - name: check_wrappable
+      description: Loop guard - skip the build and wrap steps when the given payload is a wrapper or an Erebus eventing artifact
+      action: conditional_check
+      action_data:
+          container_name: erebus_eventing
+          function_name: check_wrappable
+          steps:
+              - build_and_scan
+              - wrap_payload_ia
+      inputs:
+          payload_uuid: env.PAYLOAD_UUID
+          mythic_api_token:
+              type: mythic.apitoken
+              scopes:
+                  - payload.read
+                  - tag.read
     - name: build_and_scan
       description: Build the loader via Daedalus for the given payload, upload it to Mythic, and scan it via LitterBox
+      depends_on:
+          - check_wrappable
       action: custom_function
       action_data:
           container_name: daedalus
@@ -83,6 +101,7 @@ steps:
     - name: wrap_payload_ia
       description: Consume the loader artifact Daedalus just produced and wrap it into the configured Erebus initial-access formats; skipped when the build step left no artifact
       depends_on:
+          - check_wrappable
           - build_and_scan
       action: custom_function
       action_data:

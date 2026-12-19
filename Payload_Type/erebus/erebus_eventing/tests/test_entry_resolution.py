@@ -264,6 +264,9 @@ def _load_eventing_with_stubs(paths):
     eventing_base.CustomFunctionDefinition = _Stub
     eventing_base.NewCustomEventingMessage = _Stub
     eventing_base.NewCustomEventingMessageResponse = _Stub
+    eventing_base.ConditionalCheckDefinition = _Stub
+    eventing_base.ConditionalCheckEventingMessage = _Stub
+    eventing_base.ConditionalCheckEventingMessageResponse = _Stub
 
     shared = types.ModuleType("mythic_container.SharedClasses")
     shared.ContainerOnStartMessage = _Stub
